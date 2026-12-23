@@ -1,3 +1,4 @@
+using System;
 using UnityEditor;
 using UnityEngine;
 
@@ -17,6 +18,12 @@ namespace BlenderKiln
                 return null;
             }
 
+            if (!TryGetSize(importer, out var width, out var height))
+            {
+                report.Error($"Unity cannot read {source}: the file is damaged or not an image");
+                return null;
+            }
+
             importer.textureType = role == KilnTextureRole.Normal ? TextureImporterType.NormalMap : TextureImporterType.Default;
             importer.textureShape = TextureImporterShape.Texture2D;
             // Unity ignores sRGB on a normal map, but a wrong value would show up in reviews of the .meta.
@@ -31,7 +38,6 @@ namespace BlenderKiln
             importer.wrapMode = TextureWrapMode.Repeat;
             importer.textureCompression = TextureImporterCompression.CompressedHQ;
 
-            importer.GetSourceTextureWidthAndHeight(out var width, out var height);
             var size = SizeFor(width, height);
             importer.maxTextureSize = size;
             if (Mathf.Max(width, height) > LargestSize)
@@ -53,6 +59,21 @@ namespace BlenderKiln
             var texture = AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
             if (texture == null) report.Error($"Unity could not import {source}");
             return texture;
+        }
+
+        /// <summary>False when Unity could not read the file. It then throws a message about something else.</summary>
+        static bool TryGetSize(TextureImporter importer, out int width, out int height)
+        {
+            width = height = 0;
+            try
+            {
+                importer.GetSourceTextureWidthAndHeight(out width, out height);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+
+            return width > 0 && height > 0;
         }
 
         /// <summary>The smallest allowed limit that does not shrink the texture.</summary>

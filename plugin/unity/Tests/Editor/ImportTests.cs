@@ -466,6 +466,122 @@ namespace BlenderKiln.Tests
                 Is.All.Matches<Material>(m => m != null && AssetDatabase.GetAssetPath(m).EndsWith(".mat")));
         }
 
+        static string[] Copies() =>
+            Directory.Exists(KilnBackup.Root) ? Directory.GetDirectories(KilnBackup.Root) : new string[0];
+
+        /// <summary>The start of the file only, as after a full disk or a stopped export.</summary>
+        void Damage(string texture) =>
+            File.WriteAllBytes(export.TexturePath(texture), File.ReadAllBytes(export.TexturePath(texture)).Take(60).ToArray());
+
+        /// <summary>Fails when anything in the folder is not as before: files, content, GUIDs, or what Unity has loaded.</summary>
+        void ImportChangesNothing(string message)
+        {
+            File.WriteAllText($"{Folder}/notes.txt", "not from Kiln");
+            AssetDatabase.ImportAsset($"{Folder}/notes.txt");
+            var before = Contents();
+            var guids = Guids();
+            var copies = Copies();
+            var width = TextureAsset(0).width;
+            var colour = Material("MarkX").GetColor("_BaseColor");
+            var box = Load<GameObject>(Prefab).GetComponentInChildren<BoxCollider>().size;
+
+            ImportFails(message);
+            // Also writes what is only changed in memory.
+            AssetDatabase.SaveAssets();
+            AssetDatabase.Refresh();
+
+            var after = Contents();
+            Assert.That(after.Keys, Is.EquivalentTo(before.Keys));
+            Assert.That(after.Where(f => before[f.Key] != f.Value).Select(f => f.Key), Is.Empty);
+            Assert.That(Guids(), Is.EquivalentTo(guids));
+            Assert.That(Copies(), Is.EquivalentTo(copies), "copies stayed behind");
+            Assert.That(TextureAsset(0).width, Is.EqualTo(width));
+            Near(Material("MarkX").GetColor("_BaseColor"), colour);
+            Near(Load<GameObject>(Prefab).GetComponentInChildren<BoxCollider>().size, box);
+            Assert.That(Load<GameObject>(Prefab).GetComponentInChildren<MeshRenderer>().sharedMaterials,
+                Is.All.Matches<Material>(m => m != null && AssetDatabase.GetAssetPath(m).EndsWith(".mat")));
+        }
+
+        static Dictionary<string, string> Guids() => Directory.GetFiles(Folder).Where(f => !f.EndsWith(".meta"))
+            .Select(f => f.Replace('\\', '/')).ToDictionary(f => f, AssetDatabase.AssetPathToGUID);
+
+        [Test]
+        public void ADamagedTextureInTheFirstImportLeavesNothing()
+        {
+            LogAssert.ignoreFailingMessages = true; // Unity logs the damaged file too
+            var copies = Copies();
+            Damage(KilnExport.TextureFiles[3]);
+            ImportFails(KilnExport.TextureFiles[3]);
+            AssetDatabase.Refresh();
+            Assert.That(AssetDatabase.IsValidFolder(Root), Is.False);
+            Assert.That(Directory.Exists(Root) || File.Exists(Root + ".meta"), Is.False);
+            Assert.That(Copies(), Is.EquivalentTo(copies), "copies stayed behind");
+        }
+
+        [Test]
+        public void ADamagedTextureInASecondImportChangesNothing()
+        {
+            Import();
+            LogAssert.ignoreFailingMessages = true; // Unity logs the damaged file too
+            const string added = "T_AxisMarker_MarkX_BaseColor.png";
+            var good = File.ReadAllBytes(export.TexturePath(KilnExport.TextureFiles[3]));
+            export.WriteTexture(KilnExport.TextureFiles[0], new Color32(10, 20, 30, 255), 16);
+            export.WriteTexture(added, new Color32(40, 50, 60, 255));
+            export.Change("\"roughness\": 0.4,", $"\"roughness\": 0.4, \"textures\": {{ \"baseColor\": \"Textures/{added}\" }},")
+                .Change("[0.8, 0.05, 0.05, 1.0]", "[0.2, 0.3, 0.4, 1.0]");
+            Damage(KilnExport.TextureFiles[3]);
+            ImportChangesNothing(KilnExport.TextureFiles[3]);
+
+            File.WriteAllBytes(export.TexturePath(KilnExport.TextureFiles[3]), good);
+            Import();
+            Assert.That(TextureAsset(0).width, Is.EqualTo(16));
+            Assert.That(Material("MarkX").GetTexture("_BaseMap"), Is.EqualTo(Load<Texture2D>($"{Folder}/{added}")));
+        }
+
+        // Only Windows refuses to replace a file that another program has open.
+        [Test, UnityPlatform(RuntimePlatform.WindowsEditor)]
+        public void APrefabThatCannotBeWrittenChangesNothing()
+        {
+            Import();
+            LogAssert.ignoreFailingMessages = true; // Unity logs the locked file too
+            export.WriteFbx(p => p * 2);
+            export.WriteTexture(KilnExport.TextureFiles[0], new Color32(10, 20, 30, 255), 16);
+            export.Change("\"min\": [-0.1, 0.0, -0.1], \"max\": [0.5, 0.9, 0.7]", "\"min\": [-0.2, 0.0, -0.2], \"max\": [1.0, 1.8, 1.4]")
+                .Change("[0.8, 0.05, 0.05, 1.0]", "[0.2, 0.3, 0.4, 1.0]");
+            using (new FileStream(Prefab, FileMode.Open, FileAccess.Read, FileShare.Read))
+                ImportChangesNothing(Prefab);
+
+            Import();
+            Near(Load<GameObject>(Prefab).GetComponentInChildren<BoxCollider>().size, new Vector3(1.2f, 1.8f, 1.6f));
+            Near(Material("MarkX").GetColor("_BaseColor"), new Color(0.2f, 0.3f, 0.4f, 1).gamma);
+            Assert.That(TextureAsset(0).width, Is.EqualTo(16));
+        }
+
+        [Test, UnityPlatform(RuntimePlatform.WindowsEditor)]
+        public void CopiesStayWhenAFileCannotBePutBack()
+        {
+            Import();
+            string locked = $"{Folder}/{KilnExport.TextureFiles[0]}", free = $"{Folder}/{KilnExport.TextureFiles[1]}";
+            var before = Contents();
+            var backup = new KilnBackup(new[] { locked, free });
+            var other = File.ReadAllBytes(export.TexturePath(KilnExport.TextureFiles[3]));
+            File.WriteAllBytes(locked, other);
+            File.WriteAllBytes(free, other);
+
+            var report = new KilnReport();
+            using (new FileStream(locked, FileMode.Open, FileAccess.Read, FileShare.Read)) backup.Restore(report);
+            Assert.That(report.Errors.Single(), Does.Contain(locked).And.Contain(backup.Folder).And.Not.Contain(free));
+            Assert.That(Convert.ToBase64String(File.ReadAllBytes(free)), Is.EqualTo(before[KilnExport.TextureFiles[1]]));
+            Assert.That(Convert.ToBase64String(File.ReadAllBytes(Path.Combine(backup.Folder, KilnExport.TextureFiles[0]))),
+                Is.EqualTo(before[KilnExport.TextureFiles[0]]));
+
+            report = new KilnReport();
+            backup.Restore(report);
+            Assert.That(report.Success, Is.True, report.ToString());
+            Assert.That(Contents(), Is.EquivalentTo(before));
+            Assert.That(Directory.Exists(backup.Folder), Is.False);
+        }
+
         [Test]
         public void AHandMadeFileIsNotOverwritten()
         {

@@ -1,6 +1,4 @@
-using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using Unity.Collections;
 using UnityEditor;
@@ -10,30 +8,6 @@ namespace BlenderKiln
 {
     static class KilnModel
     {
-        /// <summary>
-        /// Remembers the asset as it is now. The result puts it back, so a bad export never reaches
-        /// prefabs that already use the model.
-        /// </summary>
-        public static Action Snapshot(string assetPath)
-        {
-            var file = KilnFiles.FullPath(assetPath);
-            var meta = file + ".meta";
-            var oldFile = File.Exists(file) ? File.ReadAllBytes(file) : null;
-            var oldMeta = oldFile != null && File.Exists(meta) ? File.ReadAllBytes(meta) : null;
-            return () =>
-            {
-                if (oldFile == null)
-                {
-                    AssetDatabase.DeleteAsset(assetPath);
-                    return;
-                }
-
-                File.WriteAllBytes(file, oldFile);
-                if (oldMeta != null) File.WriteAllBytes(meta, oldMeta);
-                KilnFiles.Import(assetPath);
-            };
-        }
-
         /// <summary>Imports the FBX and checks it against the manifest.</summary>
         public static void ImportChecked(KilnManifest manifest, string assetPath, KilnReport report)
         {

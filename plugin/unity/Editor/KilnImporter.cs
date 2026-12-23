@@ -20,10 +20,10 @@ namespace BlenderKiln
         {
             var report = new KilnReport { ManifestPath = manifestPath };
             var created = new List<string>();
-            Action undoModel = null;
+            KilnBackup backup = null;
             try
             {
-                Run(manifestPath, folder, report, created, ref undoModel);
+                Run(manifestPath, folder, report, created, ref backup);
             }
             catch (Exception e)
             {
@@ -31,8 +31,13 @@ namespace BlenderKiln
                 Debug.LogException(e);
             }
 
-            if (report.Success) return report;
-            undoModel?.Invoke();
+            if (report.Success)
+            {
+                backup?.Discard(report);
+                return report;
+            }
+
+            backup?.Restore(report);
             foreach (var path in Enumerable.Reverse(created))
                 if (Directory.Exists(path) && !Directory.EnumerateFileSystemEntries(path).Any())
                     AssetDatabase.DeleteAsset(path);
@@ -40,7 +45,7 @@ namespace BlenderKiln
         }
 
         static void Run(string manifestPath, string folder, KilnReport report, List<string> created,
-            ref Action undoModel)
+            ref KilnBackup backup)
         {
             // Everything that can be known without writing is checked first.
             var manifest = KilnManifest.Load(manifestPath, report);
@@ -67,17 +72,17 @@ namespace BlenderKiln
                 .GroupBy(t => t.File, StringComparer.OrdinalIgnoreCase).ToList();
             string TexturePath(string file) => $"{folder}/{KilnNames.Texture(Path.GetFileName(file))}";
 
-            var plan = new List<string> { modelPath, prefabPath };
-            plan.AddRange(materialNames.Values.Select(m => $"{folder}/{m}.mat"));
-            plan.AddRange(textures.Select(t => TexturePath(t.Key)));
+            // Everything this import writes, each asset after the ones it uses.
+            var plan = textures.Select(t => TexturePath(t.Key))
+                .Concat(materialNames.Values.Select(m => $"{folder}/{m}.mat")).Append(modelPath).Append(prefabPath).ToList();
             foreach (var problem in plan.Select(p => KilnFiles.WhyNotWritable(p, manifest.Name)).Where(p => p != null))
                 report.Error(problem);
             if (!report.Success) return;
 
-            created.AddRange(KilnFiles.CreateFolder(folder));
+            backup = new KilnBackup(plan);
+            KilnFiles.CreateFolder(folder, created);
 
             // The model goes first: it is what can be wrong, and nothing else has changed yet.
-            undoModel = KilnModel.Snapshot(modelPath);
             KilnModel.ImportChecked(manifest, modelPath, report);
             if (!report.Success) return;
             report.ModelPath = modelPath;

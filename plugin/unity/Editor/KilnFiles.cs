@@ -61,10 +61,9 @@ namespace BlenderKiln
         public static void Import(string assetPath) =>
             AssetDatabase.ImportAsset(assetPath, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
 
-        /// <summary>Creates the folder and returns the ones that were new, outermost first.</summary>
-        public static List<string> CreateFolder(string folder)
+        /// <summary>Creates the folder and adds the ones that were new to the list, outermost first.</summary>
+        public static void CreateFolder(string folder, List<string> created)
         {
-            var created = new List<string>();
             var parts = folder.Split('/');
             var path = parts[0];
             foreach (var part in parts.Skip(1))
@@ -79,8 +78,6 @@ namespace BlenderKiln
 
                 path = next;
             }
-
-            return created;
         }
 
         /// <summary>Assets this model made earlier that the new export no longer has.</summary>
