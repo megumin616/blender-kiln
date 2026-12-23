@@ -107,6 +107,8 @@ namespace BlenderKiln
                 report.MaterialPaths.Add(path);
             }
 
+            if (!report.Success) return;
+
             var model = KilnModel.AssignMaterials(modelPath, materials, report);
             if (!report.Success) return;
 

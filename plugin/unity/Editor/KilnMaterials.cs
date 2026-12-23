@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using UnityEditor;
 using UnityEditor.Rendering.Universal.ShaderGUI;
+using UnityEditorInternal;
 using UnityEngine;
 
 namespace BlenderKiln
@@ -11,6 +13,7 @@ namespace BlenderKiln
     {
         public const string ShaderName = "Universal Render Pipeline/Lit";
 
+        /// <summary>Null when the file could not be written; the report then says so.</summary>
         public static Material CreateOrUpdate(string assetPath, Shader shader, KilnMaterial source,
             IReadOnlyDictionary<KilnTextureSlot, Texture2D> textures, string model, KilnReport report)
         {
@@ -34,6 +37,14 @@ namespace BlenderKiln
                 AssetDatabase.SaveAssetIfDirty(material);
             }
 
+            // Unity only logs it when it cannot write the file, and goes on with the material in memory.
+            Material NotSaved()
+            {
+                report.Error($"Unity could not save {assetPath}; is it read-only or open in another program?");
+                return null;
+            }
+
+            if (!IsSaved(assetPath, shader, source, textures)) return NotSaved();
             KilnFiles.MarkAndWrite(assetPath, model);
             material = AssetDatabase.LoadAssetAtPath<Material>(assetPath);
             // On the first import URP adds its version number to the material, but writes the file only later.
@@ -42,9 +53,33 @@ namespace BlenderKiln
             {
                 EditorUtility.SetDirty(material);
                 AssetDatabase.SaveAssetIfDirty(material);
+                if (!IsSaved(assetPath, shader, source, textures)) return NotSaved();
             }
 
             return material;
+        }
+
+        /// <summary>
+        /// Reads the file itself, not the material that Unity has loaded: it holds everything when setting it
+        /// once more changes nothing.
+        /// </summary>
+        static bool IsSaved(string assetPath, Shader shader, KilnMaterial source,
+            IReadOnlyDictionary<KilnTextureSlot, Texture2D> textures)
+        {
+            if (!File.Exists(KilnFiles.FullPath(assetPath))) return false;
+            var objects = InternalEditorUtility.LoadSerializedFileAndForget(assetPath);
+            try
+            {
+                var saved = objects.OfType<Material>().SingleOrDefault();
+                if (saved == null || saved.shader != shader) return false;
+                var before = EditorJsonUtility.ToJson(saved);
+                Apply(saved, source, textures);
+                return EditorJsonUtility.ToJson(saved) == before;
+            }
+            finally
+            {
+                foreach (var o in objects) UnityEngine.Object.DestroyImmediate(o);
+            }
         }
 
         internal static void Apply(Material material, KilnMaterial source,

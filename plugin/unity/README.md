@@ -45,7 +45,7 @@ PF_Chair.prefab          Visual (the model) + Collision/COL_Chair (a box)
 
 Before it reports success, the importer measures the imported model and compares it with the manifest: size and axes (the lowest and highest point), triangles, material names, normals and the direction of the faces.
 
-**Import again** after a change in Blender: the files are updated in place, so scenes keep their links. Settings from the manifest are set again; other changes made by hand to the material or prefab stay. An import that reports an error leaves every file as it was, and a first import leaves nothing behind. For this it keeps copies in `Library/KilnBackup` while it runs. If a file cannot be put back, the error names it and the copies stay there. Known gap: a material file that Unity cannot write, for example because another program has it open, only shows in the Console and the import still reports success. A file that Kiln did not make is never overwritten.
+**Import again** after a change in Blender: the files are updated in place, so scenes keep their links. Settings from the manifest are set again; other changes made by hand to the material or prefab stay. An import that reports an error leaves every file as it was, and a first import leaves nothing behind. For this it keeps copies in `Library/KilnBackup` while it runs. If a file cannot be put back, the error names it and the copies stay there. A file that Kiln did not make is never overwritten.
 
 ## Not in this version
 

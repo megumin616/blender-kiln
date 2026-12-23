@@ -558,6 +558,22 @@ namespace BlenderKiln.Tests
         }
 
         [Test, UnityPlatform(RuntimePlatform.WindowsEditor)]
+        public void AMaterialThatCannotBeWrittenChangesNothing()
+        {
+            Import();
+            LogAssert.ignoreFailingMessages = true; // Unity logs the locked file too
+            var material = AssetDatabase.GetAssetPath(Material("MarkX"));
+            export.WriteTexture(KilnExport.TextureFiles[0], new Color32(10, 20, 30, 255), 16);
+            export.Change("[0.8, 0.05, 0.05, 1.0]", "[0.2, 0.3, 0.4, 1.0]");
+            using (new FileStream(material, FileMode.Open, FileAccess.Read, FileShare.Read))
+                ImportChangesNothing(material);
+
+            Import();
+            Near(Material("MarkX").GetColor("_BaseColor"), new Color(0.2f, 0.3f, 0.4f, 1).gamma);
+            Assert.That(TextureAsset(0).width, Is.EqualTo(16));
+        }
+
+        [Test, UnityPlatform(RuntimePlatform.WindowsEditor)]
         public void CopiesStayWhenAFileCannotBePutBack()
         {
             Import();
