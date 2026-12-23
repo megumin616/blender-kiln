@@ -5,7 +5,8 @@
 
 From the model's `_original.glb` (the uncompressed export of its source):
 - game: game/<name>_game.fbx (tools/glb_to_fbx.py), read back: on each axis its minimum and
-        its maximum must be the GLB's, and its vertices where the GLB's are;
+        its maximum must be the GLB's, and its vertices where the GLB's are; no string in it
+        may hold a path of this computer;
         game/Textures/ (tools/game_textures.py): the maps for Unity and Unreal, those an
         FBX has no slot for included (roughness, metallic, occlusion);
         and game/<name>_game.json, what Unity needs to make the materials and to check the
@@ -26,6 +27,7 @@ import argparse
 import glob
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -73,6 +75,55 @@ def misplaced(g: list[float], f: list[float], stray: float) -> str:
     if not off and not stray <= tol:
         off = [f"same bounds, but a vertex is {stray:.4f} from its place"]
     return "; ".join(off)
+
+
+def fbx_strings(b: bytes) -> list[tuple[str, str]]:
+    """(field, value) of every string in a binary FBX, node by node. Numbers and image data are
+    passed over: bytes there that look like a path are none."""
+    if b[:21] != b"Kaydara FBX Binary  \0":
+        raise RuntimeError("the FBX is not a binary one: its strings cannot be read")
+    wide = struct.unpack_from("<I", b, 23)[0] >= 7500
+    head, size = "<QQQB" if wide else "<IIIB", {"C": 1, "B": 1, "Z": 1, "Y": 2, "I": 4, "F": 4, "D": 8, "L": 8}
+    out, ends, pos = [], [], 27
+    try:
+        while True:
+            while ends and pos == ends[-1]:
+                ends.pop()
+            end, props, length, k = struct.unpack_from(head, b, pos)
+            pos += struct.calcsize(head)
+            if not end:   # closes a node's children, or the file's nodes
+                if not ends:
+                    return out
+                continue
+            field, pos, said = b[pos:pos + k].decode(), pos + k, []
+            stop = pos + length
+            for _ in range(props):
+                kind, pos = chr(b[pos]), pos + 1
+                if kind in "SR":
+                    n = struct.unpack_from("<I", b, pos)[0]
+                    if kind == "S":
+                        said.append(b[pos + 4:pos + 4 + n].decode("utf-8", "replace"))
+                    pos += 4 + n
+                else:   # an array says its packed length, a number has its own
+                    pos += 12 + struct.unpack_from("<I", b, pos + 8)[0] if kind in "fdlibc" else size[kind]
+            if pos != stop:
+                raise ValueError(f"{field} ends elsewhere")
+            out += [(said[0] if field == "P" and said else field, s) for s in said]
+            ends.append(end)
+    except (struct.error, IndexError, KeyError, ValueError) as e:
+        raise RuntimeError(f"the FBX's strings cannot be read: {e!r}")
+
+
+# A drive, a network share, a file URL, a home or temporary folder.
+LOCAL = re.compile(r"(?<![a-z])[a-z]:[\\/]|^(\\\\|//)|file://|^/(users|home|tmp)/|kiln-fbx-", re.I)
+
+
+def local_paths(b: bytes, tmp: str) -> list[str]:
+    """The strings of an FBX that hold a path of the computer it was made on, or `tmp`, the
+    export's folder. A name may start with "/", a field for a file may not (Blender's own
+    placeholder is no place)."""
+    return [f"{f} '{s.split(chr(0))[0]}'" for f, s in fbx_strings(b) if LOCAL.search(s) or tmp in s
+            or re.search("file|path|url", f, re.I) and s[:1] in ("/", "\\") and s != "/foobar.fbx"]
 
 
 def unity_bounds(b: list[float]) -> dict:
@@ -136,6 +187,9 @@ def game(blender: str, d: Path, name: str, src: Path, tmp: Path, embed: bool = T
     wrong = misplaced(g, f, said["STRAY"][0])
     if wrong:
         raise RuntimeError(f"the FBX read back is not the model as it stands (m, Blender's axes): {wrong}")
+    local = local_paths(out.read_bytes(), tmp.name)
+    if local:
+        raise RuntimeError(f"the FBX holds {len(local)} path(s) of this computer: {', '.join(local[:3])}")
     lines = blender_run(blender, "game_textures.py", str(src), str(tmp / "Textures"), name)
     files = [l[4:] for l in lines if l.startswith("TEX ")]
     said_maps = next((l for l in lines if l.startswith("MAPS ")), None)
