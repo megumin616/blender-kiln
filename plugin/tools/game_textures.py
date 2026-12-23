@@ -13,7 +13,9 @@ occlusion have no slot in it. Per set of maps the model's materials use:
 
 glTF's metallic and roughness factors and occlusion strength are baked into the packed maps. A
 kiln name (`T_Chair_Wood_ORM`) is kept, `T_<Model>_<Material>` made otherwise; maps shared by
-materials are written once. Prints `TEX <file>` for each, or `FAILED <reason>` (exit 1).
+materials are written once. Prints `TEX <file>` for each, then `MAPS {"<material's index in the
+GLB>": {"baseColor": <file>, ...}}`, Unity's maps by the manifest's names (references/
+export-targets.md § The manifest), or `FAILED <reason>` (exit 1).
 """
 import json
 import re
@@ -110,9 +112,9 @@ def main() -> None:
     done: dict[tuple, str] = {}     # what a file is made of -> its name
     taken: set[str] = set()
 
-    def write(key: tuple, name: str, mat: str, ext: str, make) -> None:
+    def write(key: tuple, name: str, mat: str, ext: str, make) -> str:
         if key in done:
-            return
+            return done[key]
         if name.lower() in taken:   # other maps under the same name: the material tells them apart
             stem, suffix = re.match(r"(.*?)((?:_(?:BaseColor|Emissive|ORM|Normal|MetallicSmoothness))(?:_Unity|_Unreal)?|)$", name).groups()
             name = f"{stem}_{mat}{suffix}"
@@ -120,21 +122,23 @@ def main() -> None:
             while name.lower() in taken:
                 name, k = f"{stem}_{mat}{k}{suffix}", k + 1
         taken.add(name.lower())
-        done[key] = name
-        make(out / f"{name}{ext}")
-        print(f"TEX {name}{ext}", flush=True)
+        done[key] = f"{name}{ext}"
+        make(out / done[key])
+        print(f"TEX {done[key]}", flush=True)
+        return done[key]
 
-    def copy(i: int, name: str, mat: str) -> None:
+    def copy(i: int, name: str, mat: str) -> str:
         b, ext = ims.data(i)
         if ext == ".webp":
             px = ims.pixels(i)
             px = px if px[..., 3].min() < 255 else px[..., :3]
-            write(("as is", i), name, mat, ".png", lambda p: write_png(p, px))
-        else:
-            write(("as is", i), name, mat, ext, lambda p: p.write_bytes(b))
+            return write(("as is", i), name, mat, ".png", lambda p: write_png(p, px))
+        return write(("as is", i), name, mat, ext, lambda p: p.write_bytes(b))
 
+    maps: dict[int, dict[str, str]] = {}
     for mi in used:
         m = g["materials"][mi]
+        slots = maps[mi] = {}
         mat = words(m.get("name") or f"Material{mi}")
         pbr = m.get("pbrMetallicRoughness", {})
         base, mr, normal, ao, glow = (ims.source(x) for x in (
@@ -145,9 +149,9 @@ def main() -> None:
         stem = SUFFIX.sub("", kiln) if kiln else f"T_{words(model)}_{mat}"
         own = lambda i, suffix: ims.name(i) if ims.name(i).startswith("T_") and re.search(rf"_{suffix}$", ims.name(i), re.I) else f"{stem}_{suffix}"
         if glow is not None:   # before the base colour: a lamp often uses one image for both
-            copy(glow, own(glow, "Emissive"), mat)
+            slots["emissive"] = copy(glow, own(glow, "Emissive"), mat)
         if base is not None:
-            copy(base, own(base, "BaseColor"), mat)
+            slots["baseColor"] = copy(base, own(base, "BaseColor"), mat)
         if normal is not None:
             n = own(normal, "Normal")
             b, ext = ims.data(normal)
@@ -157,8 +161,8 @@ def main() -> None:
                 f = px().copy()
                 f[..., 1] = 255 - f[..., 1]
                 write_png(p, f)
-            write(("normal+", normal), f"{n}_Unity", mat, ".png" if ext == ".webp" else ext,
-                  (lambda p: write_png(p, px())) if ext == ".webp" else (lambda p: p.write_bytes(b)))
+            slots["normal"] = write(("normal+", normal), f"{n}_Unity", mat, ".png" if ext == ".webp" else ext,
+                                    (lambda p: write_png(p, px())) if ext == ".webp" else (lambda p: p.write_bytes(b)))
             write(("normal-", normal), f"{n}_Unreal", mat, ".png", flipped)
         if mr is not None or ao is not None:
             fm, fr = pbr.get("metallicFactor", 1.0), pbr.get("roughnessFactor", 1.0)
@@ -179,8 +183,11 @@ def main() -> None:
                 o, r, me = packed()
                 write_png(p, np.stack([me, o, np.zeros_like(me), 255 - r], axis=-1))
 
-            write(("unity", *key), f"{stem}_MetallicSmoothness_Unity", mat, ".png", unity)
+            slots["metallicSmoothness"] = write(("unity", *key), f"{stem}_MetallicSmoothness_Unity", mat, ".png", unity)
+            if ao is not None:   # the same file: URP reads its green
+                slots["occlusion"] = slots["metallicSmoothness"]
             write(("orm", *key), f"{stem}_ORM", mat, ".png", lambda p: write_png(p, np.stack(packed(), axis=-1)))
+    print("MAPS", json.dumps(maps), flush=True)
 
 
 try:
