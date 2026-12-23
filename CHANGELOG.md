@@ -6,6 +6,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — the game export says what Unity needs
+
+- `tools/export_outputs.py … game` writes `game/<name>_game.json` beside the FBX: the bounds in
+  Unity's axes, the triangles, and each material under its name in the FBX with its factors and its
+  files in `game/Textures/` (`references/export-targets.md` § The manifest). Nothing in kiln reads
+  it yet, and Studio's download leaves it out.
+- `--no-embed` leaves the textures out of the FBX. Without it the FBX embeds them, as before.
+- What the manifest has no field for (texture tiling, a second UV map) is named in the export's
+  result and in the log.
+
+### Fixed — a swapped or turned FBX passed the export's check
+
+- The FBX read back was compared by its three sizes in any order, to 2 %: one lying on its back,
+  turned half round or mirrored passed. Each axis is now compared at both ends, to 0.1 %, and the
+  vertices with the GLB's. `tools/test_export_outputs.py` seeds those faults.
+- `tools/export_outputs.py` stopped on Windows on a model whose material names are not in the
+  system's code page (Thai, for one): Blender's output is read as UTF-8.
+- A game export whose Blender script stops half way fails: Blender exits 0 on one that raises.
+
 ### Added — Claude desktop app (Code tab)
 
 - `SKILL.md` also allows `mcp__Blender__*`, for a Blender MCP registered as `Blender`.

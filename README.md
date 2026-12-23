@@ -732,7 +732,7 @@ interactive run of the skill: treat them as reference output and a conventions c
 | `plugin/tools/uv_check.py` | UV check: used tile, overlap, stretch, collapsed and flipped faces; FAIL on a texture without UVs or collapsed UVs | ~180 |
 | `plugin/references/validation-checklist.md` | Geometry cleanup (welding that keeps the shading) + material export audit | ~320 |
 | `plugin/references/ai-generation.md` | Backend order (TRELLIS.2 first), licences, Hunyuan3D 2.x (on request), TRELLIS.2 local (measured), concept art (FLUX.1-schnell, nano-banana), free-quota and token rules | ~460 |
-| `plugin/references/export-targets.md` | GLB/FBX/USDZ settings, finishes (material variants), headless CLI, post-export checklist | ~360 |
+| `plugin/references/export-targets.md` | GLB/FBX/USDZ settings, finishes (material variants), game manifest, headless CLI, post-export checklist | ~440 |
 | `plugin/references/cli-tools.md` | gltf-transform, gltfpack, LOD workflow, metrics | ~230 |
 | `plugin/references/uv-materials.md` | UV unwrapping, the UV check, PBR channel packing | ~190 |
 | `plugin/references/naming-conventions.md` | Blender + GLTF name mapping + file conventions, outputs | ~190 |
@@ -860,7 +860,7 @@ generated-assets/
     ├── wooden-chair.blend
     ├── wooden-chair_log.md
     ├── web/    wooden-chair_final.glb                         (a website: Draco, WebP)
-    ├── game/   wooden-chair_game.fbx                          (Unity, Unreal)
+    ├── game/   wooden-chair_game.fbx, wooden-chair_game.json, Textures/   (Unity, Unreal)
     ├── ar/     wooden-chair_ar.usdz, wooden-chair_ar.glb      (iPhone and Vision Pro, Android)
     └── print/  wooden-chair_print.3mf, wooden-chair_print_seat.stl, …   (3D printing)
 ```

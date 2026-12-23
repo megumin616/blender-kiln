@@ -16,6 +16,8 @@
   - Finishes (KHR_materials_variants)
 - FBX
   - Blender Export Settings
+  - The texture files beside the FBX: `game/Textures/`
+  - The manifest: `game/<name>_game.json`
   - Unity Specifics
   - Unreal Engine 5 Specifics
 - USDZ
@@ -36,6 +38,7 @@
 | Blender (working) | -Y | Z |
 | glTF | +Z | Y |
 | FBX (Unreal) | +X | Z |
+| Unity (after import) | +Z | Y |
 | USDZ | variable | Y |
 
 Blender's glTF exporter handles conversion automatically. For FBX, set "Forward" and "Up" in export settings.
@@ -184,8 +187,8 @@ bpy.ops.export_scene.fbx(
     mesh_smooth_type='FACE',       # let engine handle smoothing
     use_armature_deform_only=True,  # skip helper bones
     add_leaf_bones=False,
-    path_mode='COPY',              # embed textures
-    embed_textures=True,
+    path_mode='COPY',              # embed textures; without them (--no-embed): 'STRIP',
+    embed_textures=True,           # and False here
     batch_mode='OFF',
 )
 ```
@@ -193,7 +196,8 @@ bpy.ops.export_scene.fbx(
 ### The texture files beside the FBX: `game/Textures/`
 
 An FBX has no slot for roughness, metallic and occlusion: embedded or not, those maps are
-lost. Always write the files too, from the same GLB:
+lost. So is a base colour image that the material multiplies by a factor (a tint; seen on Blender
+5.3.1). Always write the files too, from the same GLB:
 
 ```bash
 blender -b --factory-startup --python tools/game_textures.py -- <name>_original.glb game/Textures <name>
@@ -208,9 +212,62 @@ blender -b --factory-startup --python tools/game_textures.py -- <name>_original.
 
 `tools/export_outputs.py` runs it with the FBX, and Studio's download puts the folder in the zip.
 
+The FBX embeds the images its materials have a slot for; with `game/Textures/` beside it they
+are there twice. `tools/export_outputs.py <model folder> game --no-embed` leaves them out of the
+FBX, for a project whose materials are made from the files. The default embeds, as before.
+
+### The manifest: `game/<name>_game.json`
+
+What the FBX does not say, for a Unity importer to make the materials and check what arrived.
+`tools/export_outputs.py` writes it, last, once the FBX read back has passed. UTF-8, paths
+relative to the file with `/`:
+
+```json
+{
+  "schema": 1,
+  "name": "wooden-chair",
+  "fbx": "wooden-chair_game.fbx",
+  "bounds": { "min": [-0.4, 0.0, -0.25], "max": [0.4, 0.5, 0.26] },
+  "triangles": 864,
+  "animated": false,
+  "vertexColors": false,
+  "materials": [
+    {
+      "name": "M_Wood",
+      "baseColor": [0.36, 0.19, 0.08, 1.0], "metallic": 0.0, "roughness": 0.8,
+      "emissive": [0.0, 0.0, 0.0], "normalScale": 1.0,
+      "alphaMode": "OPAQUE", "alphaCutoff": 0.5, "doubleSided": false,
+      "textures": {
+        "baseColor": "Textures/T_WoodenChair_Wood_BaseColor.png",
+        "normal": "Textures/T_WoodenChair_Wood_Normal_Unity.png",
+        "metallicSmoothness": "Textures/T_WoodenChair_Wood_MetallicSmoothness_Unity.png",
+        "occlusion": "Textures/T_WoodenChair_Wood_MetallicSmoothness_Unity.png",
+        "emissive": "Textures/T_WoodenChair_Wood_Emissive.png"
+      }
+    }
+  ]
+}
+```
+
+(An example, not a measured model.)
+
+- `bounds`: metres, **in Unity's axes**, from the vertices the faces use, a rig in its rest
+  pose. Blender's `(x, y, z)` is Unity's `(-x, z, -y)`.
+- `triangles`: the model's, as exported. `animated`: it has a clip or a rig. `vertexColors`:
+  Unity's URP Lit does not show them.
+- `materials`: those the faces use, `name` as the FBX has it. It can differ from the GLB's:
+  one called `Material` arrives as `Material.001`, the name being taken in Blender's start scene.
+- `baseColor`, `emissive`: glTF's linear factors, `emissive` multiplied by its strength; each
+  multiplies its texture. `metallic`, `roughness`: the factors too, but **already in the
+  texture** when there is a `metallicSmoothness`: do not apply them twice.
+- `textures`: only the slots in use. `occlusion` is the same file as `metallicSmoothness` (green).
+- No field for texture tiling (`KHR_texture_transform`) or a second UV map: the export says in
+  its result and in the log which material uses one, to set by hand in Unity.
+
 ### Unity Specifics
 - Scale Factor: 1.0 (if Blender export is correct)
-- Materials need recreation in Unity (Blender materials don't transfer)
+- Materials need recreation in Unity (Blender materials don't transfer): from the manifest above
+  and `game/Textures/`
 - Animations: export as "All Actions" or "NLA Strips"
 
 ### Unreal Engine 5 Specifics
@@ -312,14 +369,21 @@ STL carries geometry only.
 ## Game and AR outputs without a session: `tools/export_outputs.py`
 
 ```bash
-python3 tools/export_outputs.py <model folder> game ar
+python3 tools/export_outputs.py <model folder> game ar [--no-embed]
 ```
 
 From `<name>_original.glb`: `game/<name>_game.fbx` (`tools/glb_to_fbx.py`, the FBX settings
-above, read back: same size as the GLB), `game/Textures/` (`tools/game_textures.py`) and `ar/<name>_ar.glb` + `ar/<name>_ar.usdz`
-(`tools/glb_to_usdz.py`, `usdchecker --arkit` clean). Deterministic, a few seconds, a line
+above, read back), `game/Textures/` (`tools/game_textures.py`), `game/<name>_game.json` (§ The
+manifest) and `ar/<name>_ar.glb` + `ar/<name>_ar.usdz` (`tools/glb_to_usdz.py`, `usdchecker --arkit` clean). Deterministic, a few seconds, a line
 in the log; a failed check writes nothing. Studio's "+ Game" / "+ AR" run it. Prefer it to
 a hand-written export script for these two targets.
+
+**The FBX read back is compared axis by axis, both ends**, to 0.1 % of the model's largest
+size, and its vertices with the GLB's. Sizes in any order, the check before, let a model lying
+on its back, turned half round or mirrored pass; bounds alone still miss a turned model that is
+as wide on both sides, which the vertices show. `tools/test_export_outputs.py` writes such FBX
+files and requires the export to fail on each (seen on Blender 5.3.1). Not checked: faces turned
+inside out, and the import in Unity or Unreal itself.
 
 ## Multi-Target Export
 
@@ -333,7 +397,7 @@ Each format in its output folder (`naming-conventions.md` § Outputs):
 ```
 generated-assets/wooden-chair/
 ├── web/   wooden-chair_final.glb
-├── game/  wooden-chair_game.fbx, Textures/
+├── game/  wooden-chair_game.fbx, wooden-chair_game.json, Textures/
 └── ar/    wooden-chair_ar.usdz, wooden-chair_ar.glb
 ```
 
