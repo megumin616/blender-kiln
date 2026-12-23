@@ -5,9 +5,9 @@
 kiln's FBX settings (references/export-targets.md § FBX): FBX_SCALE_ALL with the unit
 scale applied and the space transform baked (metres in, metres out in both engines),
 face smoothing, deform bones only and no leaf bones, textures copied and embedded
-(--no-embed: left out, for an importer that reads game/Textures/). Then the FBX is read
-back in a clean scene and measured beside the GLB, from the vertices its faces use, in
-Blender's axes and metres, a rig in its rest pose:
+(--no-embed: left out, for an importer that reads game/Textures/), images named by their
+relative path only. Then the FBX is read back in a clean scene and measured beside the GLB,
+from the vertices its faces use, in Blender's axes and metres, a rig in its rest pose:
 
     DIMS glb x y z
     DIMS fbx x y z
@@ -101,7 +101,19 @@ def stray(a: np.ndarray, b: np.ndarray, most: int = 20000) -> float:
     return max(tree.find(p)[2] for p in a[::max(1, -(-len(a) // most))])
 
 
+def relative_names() -> None:
+    """Blender's exporter writes each image's absolute path beside the relative one, in every
+    path mode and with no option against it: the folders, and often the account's name, of who
+    exported. Its one function for the pair gives the relative one twice. Private to Blender:
+    where it is gone nothing changes here, and export_outputs.py refuses a path left in."""
+    from io_scene_fbx import export_fbx_bin
+    pair = getattr(export_fbx_bin, "_gen_vid_path", None)
+    if pair:
+        export_fbx_bin._gen_vid_path = lambda *a: (pair(*a)[1],) * 2
+
+
 def export(out: str, embed: bool) -> None:
+    relative_names()
     for o in bpy.data.objects:
         o.select_set(True)
     bpy.ops.export_scene.fbx(filepath=out, use_selection=True,

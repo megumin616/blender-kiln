@@ -25,6 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   system's code page (Thai, for one): Blender's output is read as UTF-8.
 - A game export whose Blender script stops half way fails: Blender exits 0 on one that raises.
 
+### Fixed — an exported FBX held a folder path of the computer it was made on
+
+- Blender's FBX exporter writes the absolute path of each image, the account's name often in it,
+  with and without `--no-embed`. `tools/glb_to_fbx.py` now writes the relative one only, and
+  `tools/export_outputs.py` refuses an FBX with a local path left in any of its strings. FBX files
+  with textures exported before still hold it: export them again before you share them.
+
 ### Added — Claude desktop app (Code tab)
 
 - `SKILL.md` also allows `mcp__Blender__*`, for a Blender MCP registered as `Blender`.

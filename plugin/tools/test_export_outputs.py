@@ -13,6 +13,11 @@ The GLBs are written here, byte by byte, so what the manifest must say is known.
 - an FBX really written with its axes swapped, turned half round, upside down or mirrored
   fails the export (exit 1) and leaves nothing behind, a slab with a knob, whose bounds are the
   same turned half round, included;
+- a path of this computer in the FBX: each kind is found in its string fields, and none in
+  names, numbers or images that look like one; a real FBX, embedded or not, from a folder with a
+  space and letters outside ASCII, holds neither that folder nor the export's own, and its images
+  are found again; one written as Blender does by itself, or with an image named by its path,
+  fails the export;
 - a Blender script that raises, on which Blender exits 0, fails the export;
 - a model without textures or materials, and one named in Thai, pass.
 
@@ -22,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -35,6 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import export_outputs as eo
 
 HERE = Path(__file__).resolve().parent
+sys.stdout.reconfigure(errors="backslashreplace")   # a Windows console may have no Thai
 fails = count = 0
 
 
@@ -125,6 +132,49 @@ check(eo.misplaced(G, [*G[:5], 0.51], 0.0) == "Z max 0.5100 against 0.5000", "it
 check("vertex" in eo.misplaced(G, list(G), 0.3), "the same bounds with a vertex 0.3 m away: refused")
 check(eo.misplaced(G, [float("nan")] * 6, 0.0) != "", "bounds that are not numbers: refused")
 
+print("the paths in an FBX")
+
+
+def fbx(*nodes: tuple, version: int = 7400) -> bytes:
+    """A binary FBX of (id, [string, or (kind, bytes)...], [child nodes])."""
+    head, wide = ("<QQQB", 25) if version >= 7500 else ("<IIIB", 13)
+    out = b"Kaydara FBX Binary  \0\x1a\0" + struct.pack("<I", version)
+
+    def put(k: str, props: list, kids: list) -> None:
+        nonlocal out
+        said = [("S", struct.pack("<I", len(p.encode())) + p.encode()) if isinstance(p, str) else p for p in props]
+        body = k.encode() + b"".join(t.encode() + b for t, b in said)
+        at, out = len(out), out + bytes(wide) + body
+        for n in kids:
+            put(*n)
+        out += bytes(wide) if kids else b""
+        out = out[:at] + struct.pack(head, len(out), len(said), len(body) - len(k), len(k)) + out[at + wide:]
+    for n in nodes:
+        put(*n)
+    return out + bytes(wide) + b"the foot"
+
+
+holds = lambda field, v, version=7400: eo.local_paths(fbx(("Objects", [], [("Video", ["T_A"], [(field, [v], [])])]), version=version), ".export-ab12cd34")
+for v in (r"C:\Users\ann\T_A.png", "d:/work/T_A.png", r"\\server\share\T_A.png", "//server/share/T_A.png", "/Users/ann/T_A.png", "/home/ann/T_A.png",
+          "/tmp/x/T_A.png", "/srv/models/T_A.png", "file:///C:/T_A.png", r"..\.export-ab12cd34\T_A.png", "../kiln-fbx-x/T_A.png", "/งาน ไม้/T_A.png"):
+    check(len(holds("RelativeFilename", v)) == 1 == len(holds("Filename", v, 7500)), f"a file field with {v}: found", holds("RelativeFilename", v))
+check(eo.local_paths(fbx(("Props", [], [("P", ["DocumentUrl", "KString", "Url", "", "/srv/a.fbx"], [])])), "x") == ["DocumentUrl '/srv/a.fbx'"],
+      "a property with a path: found, by its name")
+check(len(holds("Media", r"C:\Users\ann\T_A.png")) == 1, "an image's name that is a path: found")
+for v in ("T_A.png", r"part_game.fbm\T_A", "part_game.fbm/T_A", "/foobar.fbx", "T_ไม้ é.png"):
+    check(not holds("RelativeFilename", v), f"a file field with {v}: passes", holds("RelativeFilename", v))
+for v in ("props/home/door", "Kit:/A", "/walk", "1970-01-01 10:00:00:000"):
+    check(not holds("Model", v), f"a name {v}: passes", holds("Model", v))
+seen = rb"C:\Users\ann\.export-ab12cd34\x"
+check(not eo.local_paths(fbx(("Content", [("R", struct.pack("<I", len(seen)) + seen), ("i", struct.pack("<III", 8, 1, len(seen)) + seen), ("L", b"C:\\Users")], [])), ".export-ab12cd34"),
+      "the same bytes in an image, an array or a number: pass")
+for what, b in (("text", b"; FBX 7.4.0 project file"), ("cut short", fbx(("Objects", ["T_A"], []))[:50]), ("with a type nobody knows", fbx(("Objects", [("?", b"")], [])))):
+    try:
+        said = eo.local_paths(b, "x")
+    except RuntimeError as e:
+        said = str(e)
+    check("cannot be read" in said, f"an FBX {what}: refused, not passed unread", said)
+
 print("the manifest")
 check(eo.unity_bounds(G) == {"min": [-0.4, 0.0, -0.25], "max": [0.4, 0.5, 0.26]}, "Blender (x, y, z) is Unity (-x, z, -y)", eo.unity_bounds(G))
 flags = lambda **g: (lambda m: (m["animated"], m["vertexColors"]))(eo.manifest("a", "a.fbx", g, G, 1, [], {}))
@@ -187,6 +237,19 @@ def spoiled(at: Path, matrix: list) -> Path:
     return at
 
 
+# What an importer finds in the FBX, each image with its pixels (Blender's makes one per use).
+READ = """import bpy
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.import_scene.fbx(filepath=%r)
+print('IMAGES', *sorted({i.name.split('.')[0] for i in bpy.data.images if i.packed_file and tuple(i.size) == (4, 4) and len(i.pixels)}))"""
+
+
+def images_in(fbx: Path) -> list[str]:
+    r = subprocess.run([blender, "-b", "--factory-startup", "--python-exit-code", "1", "--python-expr", READ % str(fbx)],
+                       capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+    return next((l.split()[1:] for l in r.stdout.splitlines() if l.startswith("IMAGES")), [r.stdout[-300:]])
+
+
 def run(folder: Path, *flags: str, tools: Path = HERE) -> tuple[int, dict]:
     r = subprocess.run([sys.executable, str(tools / "export_outputs.py"), str(folder), "game", "--blender", blender, *flags],
                        capture_output=True, encoding="utf-8", errors="replace", timeout=600)
@@ -204,6 +267,20 @@ with tempfile.TemporaryDirectory() as t, ThreadPoolExecutor(4) as pool:   # an e
     write_glb(folder("in", "knob") / "knob_original.glb", KNOB, [{"name": "M_Knob"}])
     jobs = {"in": pool.submit(run, folder("in", "part")), "apart": pool.submit(run, folder("apart", "part"), "--no-embed"),
             "bare": pool.submit(run, folder("in", "bare")), "thai": pool.submit(run, folder("in", "กล่องไม้")), "knob": pool.submit(run, folder("in", "knob"))}
+    # A folder with a space and letters outside ASCII, where a path would show.
+    deep = "งาน ไม้ é"
+    for k in ("deep", "deep-apart"):
+        write_glb(root / k / deep / "part" / "part_original.glb", PART, MATS, PICS)
+        jobs[k] = pool.submit(run, root / k / deep / "part", *(["--no-embed"] if k == "deep-apart" else []))
+    leaky = {}
+    for k, flags_ in (("embedded", []), ("--no-embed", ["--no-embed"])):
+        write_glb(root / f"leak{k}" / deep / "part" / "part_original.glb", PART, MATS, PICS)
+        at = spoiled(root / f"tools-leak{k}", [[1, 0, 0], [0, 1, 0], [0, 0, 1]])   # moves nothing
+        s = (at / "glb_to_fbx.py").read_text(encoding="utf-8")
+        (at / "glb_to_fbx.py").write_text(s.replace("\ntry:\n    main()", "\nrelative_names = lambda: None\n\ntry:\n    main()"), encoding="utf-8")
+        leaky[f"{k}, written as Blender does by itself"] = (root / f"leak{k}" / deep / "part", pool.submit(run, root / f"leak{k}" / deep / "part", *flags_, tools=at))
+    write_glb(root / "named" / "part" / "part_original.glb", PART, MATS, [(r"C:\Users\ann\T_N" if n == "T_Part_Case_Normal" else n, b) for n, b in PICS])
+    leaky["an image named by its path"] = (root / "named" / "part", pool.submit(run, root / "named" / "part"))
     bad = {}
     for i, (what, m) in enumerate(FAULTS.items()):
         write_glb(root / f"bad{i}" / "part" / "part_original.glb", PART, MATS, PICS)
@@ -229,6 +306,17 @@ with tempfile.TemporaryDirectory() as t, ThreadPoolExecutor(4) as pool:   # an e
         fbx = (d / "part_game.fbx").read_bytes() if (d / "part_game.fbx").is_file() else b""
         held = [n for n, b in PICS if b in fbx]
         check(bool(held) == (k == "in") and bool(fbx), f"{what}: the FBX holds {'images' if k == 'in' else 'no image'}", held)
+    for k, what in (("deep", "embedded"), ("deep-apart", "--no-embed")):
+        code, out = jobs[k].result()
+        at = root / k / deep / "part" / "game" / "part_game.fbx"
+        b = at.read_bytes() if at.is_file() else b""
+        # The test's own folder, in the bytes of the whole file: too long to stand there by chance.
+        places = [str(root), root.as_posix(), root.name, deep, ".export-", "kiln-fbx-"]
+        found = [p for p in places if p.encode() in b]
+        check(code == 0 and bool(b) and not found, f"{what}, from a folder “{deep}”: none of its path in the FBX", found or out)
+        got = images_in(at) if b else []
+        want = [n for n, d in PICS if d in b] if k == "deep" else []
+        check(got == sorted(want) and bool(want) == (k == "deep"), f"{what}: {'its images are found again' if want else 'no image comes back'}", (got, want))
     code, out = jobs["bare"].result()
     m = json.loads((folder("in", "bare") / "game" / "bare_game.json").read_text(encoding="utf-8")) if code == 0 else {}
     check(code == 0 and m["materials"] == [] and m["triangles"] == 36, "no texture, no material: passes, none listed", out)
@@ -245,6 +333,10 @@ with tempfile.TemporaryDirectory() as t, ThreadPoolExecutor(4) as pool:   # an e
         check(code == 1 and out.get("ok") is False and "not the model as it stands" in out.get("error", ""), f"{what}: exit 1", out)
         check("same bounds" in out.get("error", "") if what == half else " against " in out.get("error", ""), f"{what}: says what is off", out.get("error"))
         check(sorted(p.name for p in d.iterdir()) == [f"{d.name}_original.glb"], f"{what}: nothing left behind", sorted(p.name for p in d.iterdir()))
+    for what, (d, job) in leaky.items():
+        code, out = job.result()
+        check(code == 1 and "of this computer" in out.get("error", "") and re.search(r"(name|Media) '", out.get("error", ""), re.I), f"{what}: exit 1, says the field and the path", out)
+        check(sorted(p.name for p in d.iterdir()) == ["part_original.glb"], f"{what}: nothing left behind", sorted(p.name for p in d.iterdir()))
     code, out = stopped.result()
     check(code == 1 and "stopped before" in out.get("error", ""), "a Blender script that raises (Blender exits 0): exit 1", out)
 

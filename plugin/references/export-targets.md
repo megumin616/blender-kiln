@@ -385,6 +385,13 @@ as wide on both sides, which the vertices show. `tools/test_export_outputs.py` w
 files and requires the export to fail on each (seen on Blender 5.3.1). Not checked: faces turned
 inside out, and the import in Unity or Unreal itself.
 
+**No folder of the computer it was made on is in the FBX.** Blender writes each image's absolute
+path beside the relative one, in every `path_mode`, so the snippet above alone leaves it in;
+`tools/glb_to_fbx.py` writes the relative one in both places. It replaces a private function of
+Blender's exporter (`_gen_vid_path`, seen on 5.3.1). `tools/export_outputs.py` then reads every
+string of the FBX and refuses one with a local path, naming the field: so too in a Blender where
+that function has changed, and for an image whose own name is such a path.
+
 ## Multi-Target Export
 
 When export target is "multi":
