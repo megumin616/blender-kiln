@@ -107,7 +107,8 @@ namespace BlenderKiln.Tests
                 Vector3 a = mesh.Positions[mesh.Triangles[i]], b = mesh.Positions[mesh.Triangles[i + 1]],
                     c = mesh.Positions[mesh.Triangles[i + 2]];
                 var face = Vector3.Cross(b - a, c - a).normalized;
-                var part = KilnExport.Parts.OrderBy(p => OutsideBox((a + b + c) / 3, p.Min, p.Max)).First();
+                // By its corners: the boxes touch, so the middle of a face can lie on two of them.
+                var part = KilnExport.Parts.Single(p => new[] { a, b, c }.All(v => IsCorner(v, p.Min, p.Max)));
                 Assert.That(Vector3.Dot(face, (a + b + c) / 3 - (part.Min + part.Max) / 2), Is.GreaterThan(0), "face points inward");
                 for (var corner = 0; corner < 3; corner++)
                     Assert.That(Vector3.Dot(face, mesh.Normals[mesh.Triangles[i + corner]]), Is.GreaterThan(0.99f), "normal does not follow its face");
@@ -505,7 +506,7 @@ namespace BlenderKiln.Tests
             Assert.That(KilnBatch.Run(new string[0]), Is.EqualTo(2));
         }
 
-        static float OutsideBox(Vector3 point, Vector3 min, Vector3 max) =>
-            (point - Vector3.Max(min, Vector3.Min(max, point))).magnitude;
+        static bool IsCorner(Vector3 point, Vector3 min, Vector3 max) => Enumerable.Range(0, 3)
+            .All(i => Mathf.Min(Mathf.Abs(point[i] - min[i]), Mathf.Abs(point[i] - max[i])) < 1e-3f);
     }
 }

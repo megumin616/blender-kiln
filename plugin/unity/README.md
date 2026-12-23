@@ -2,7 +2,7 @@
 
 Turns a game export from Kiln into a checked Unity prefab: model, textures, URP Lit materials and a box collider.
 
-**Status: compiled and partly tested outside Unity; the first run inside Unity is still to come.**
+**Status: tested in Unity 6000.7.1f1 with URP 17.7 on Windows, in batch mode. Not tested: the menu by hand, a built game, macOS and Linux.**
 
 For Unity 6000.7 with URP 17.7. Windows, macOS and Linux builds get BC7 colour and BC5 normal maps.
 
@@ -45,7 +45,7 @@ PF_Chair.prefab          Visual (the model) + Collision/COL_Chair (a box)
 
 Before it reports success, the importer measures the imported model and compares it with the manifest: size and axes (the lowest and highest point), triangles, material names, normals and the direction of the faces.
 
-**Import again** after a change in Blender: the files are updated in place, so scenes keep their links. Settings from the manifest are set again; other changes made by hand to the material or prefab stay. A failed import leaves the earlier model as it was. A file that Kiln did not make is never overwritten.
+**Import again** after a change in Blender: the files are updated in place, so scenes keep their links. Settings from the manifest are set again; other changes made by hand to the material or prefab stay. A failed import leaves the earlier model as it was. Known gap: when it fails after the model was accepted, for example on a damaged texture, textures and materials that were already written stay new. A file that Kiln did not make is never overwritten.
 
 ## Not in this version
 

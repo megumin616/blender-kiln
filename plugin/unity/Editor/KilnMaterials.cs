@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.Rendering.Universal.ShaderGUI;
 using UnityEngine;
@@ -34,7 +35,16 @@ namespace BlenderKiln
             }
 
             KilnFiles.MarkAndWrite(assetPath, model);
-            return AssetDatabase.LoadAssetAtPath<Material>(assetPath);
+            material = AssetDatabase.LoadAssetAtPath<Material>(assetPath);
+            // On the first import URP adds its version number to the material, but writes the file only later.
+            // Without this the next import of the same export would show up as a change.
+            if (AssetDatabase.LoadAllAssetsAtPath(assetPath).Any(EditorUtility.IsDirty))
+            {
+                EditorUtility.SetDirty(material);
+                AssetDatabase.SaveAssetIfDirty(material);
+            }
+
+            return material;
         }
 
         internal static void Apply(Material material, KilnMaterial source,
