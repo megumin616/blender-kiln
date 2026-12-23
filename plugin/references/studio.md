@@ -270,7 +270,8 @@ model's folder, found by name (`naming-conventions.md` § Outputs). ✓: up to d
 before the model's shape last changed (`sl.shape_since`: read off `_original.glb` — bounds and transforms, not materials, so new finishes leave the outputs ✓), to redo ("Redo it"). One there opens in the view (an STL or a 3MF in
 millimetres, as on the printer's bed); one missing has "+": Game and AR are made by Studio
 itself, in seconds and without Claude — `tools/export_outputs.py`: from `_original.glb`, the
-FBX with kiln's settings read back at the model's size and its `game/Textures/`, the AR GLB (the _original as it is)
+FBX with kiln's settings, read back where the model is on each axis, its `game/Textures/` and
+its manifest for Unity (`game/<name>_game.json`, not in the download), the AR GLB (the _original as it is)
 and the USDZ (`tools/glb_to_usdz.py`) passing `usdchecker --arkit`, a line in the log; a
 failed check offers "Ask Claude". 3D print goes to Claude (print_check, parts, walls); with
 Claude off in Studio, its request is copied for Claude Code. "Download" opens a

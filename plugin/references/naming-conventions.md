@@ -113,7 +113,7 @@ generated-assets/
     ├── wooden-chair.blend
     ├── wooden-chair_log.md
     ├── web/    wooden-chair_final.glb                         (output: a website)
-    ├── game/   wooden-chair_game.fbx                          (output: Unity, Unreal)
+    ├── game/   wooden-chair_game.fbx, wooden-chair_game.json, Textures/   (output: Unity, Unreal)
     ├── ar/     wooden-chair_ar.usdz, wooden-chair_ar.glb      (output: iPhone and Vision Pro, Android)
     └── print/  wooden-chair_print.3mf, wooden-chair_print_seat.stl, …   (output: 3D printing)
 ```
@@ -126,7 +126,7 @@ Kiln Studio's Outputs bar finds them by these names and offers to prepare the mi
 | Output | Files | How |
 |---|---|---|
 | Web | `web/{name}_final.glb` | the web target (Draco, WebP) |
-| Game | `game/{name}_game.fbx` | `references/export-targets.md` § FBX, from the same scene |
+| Game | `game/{name}_game.fbx` + `game/{name}_game.json` + `game/Textures/` | `tools/export_outputs.py`, from `_original.glb` (`references/export-targets.md` § FBX) |
 | AR | `ar/{name}_ar.usdz` + `ar/{name}_ar.glb` | `bpy.ops.wm.usd_export(filepath=…usdz)` and the glTF exporter (no Draco: Android's viewer has none), from the same scene |
 | 3D print | `print/{name}_print.3mf` + `print/{name}_print_{part}.stl` | print mode (`references/print.md`), then the 3MF below |
 
