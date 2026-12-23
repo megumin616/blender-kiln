@@ -5,6 +5,8 @@
 
 From the model's `_original.glb` (the uncompressed export of its source):
 - game: game/<name>_game.fbx (tools/glb_to_fbx.py), read back: its size must match the GLB's;
+        and game/Textures/ (tools/game_textures.py): the maps for Unity and Unreal, those an
+        FBX has no slot for included (roughness, metallic, occlusion);
 - ar:   ar/<name>_ar.glb — the _original as it is (uncompressed, PNG: Scene Viewer's; its
         finishes and animations kept) — and ar/<name>_ar.usdz (tools/glb_to_usdz.py: vertex
         colours baked, WebP to PNG, Y up, the animation), passed by usdchecker --arkit.
@@ -17,6 +19,7 @@ Studio runs it for "+ Game" and "+ AR"; print stays with Claude (print_check, pa
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import os
 import shutil
@@ -31,7 +34,9 @@ HERE = Path(__file__).resolve().parent
 
 def find_blender(given: str | None) -> str | None:
     for c in (given, os.environ.get("BLENDER"), "/Applications/Blender.app/Contents/MacOS/Blender",
-              str(Path.home() / "Applications/Blender.app/Contents/MacOS/Blender"), shutil.which("blender")):
+              str(Path.home() / "Applications/Blender.app/Contents/MacOS/Blender"), shutil.which("blender"),
+              # Windows: the installer's folder is not on the PATH; the newest first.
+              *sorted(glob.glob(r"C:\Program Files\Blender Foundation\Blender*\blender.exe"), reverse=True)):
         if c and Path(c).exists():
             return c
     return None
@@ -40,7 +45,7 @@ def find_blender(given: str | None) -> str | None:
 def blender_run(blender: str, script: str, *args: str) -> list[str]:
     r = subprocess.run([blender, "-b", "--factory-startup", "--python", str(HERE / script), "--", *args],
                        capture_output=True, text=True, timeout=900)
-    lines = [l for l in r.stdout.splitlines() if l.split(" ", 1)[0] in ("DIMS", "FBX", "USDZ", "FAILED", "ARKIT", "ANIM")]
+    lines = [l for l in r.stdout.splitlines() if l.split(" ", 1)[0] in ("DIMS", "FBX", "USDZ", "FAILED", "ARKIT", "ANIM", "TEX")]
     if r.returncode != 0 or any(l.startswith("FAILED") for l in lines):
         raise RuntimeError(next((l for l in lines if l.startswith("FAILED")), f"{script}: Blender exited {r.returncode}"))
     return lines
@@ -53,10 +58,17 @@ def game(blender: str, d: Path, name: str, src: Path, tmp: Path) -> dict:
     g, f = dims.get("glb"), dims.get("fbx")
     if not g or not f or any(abs(a - b) > max(0.02 * max(g), 1e-3) for a, b in zip(sorted(g), sorted(f))):
         raise RuntimeError(f"the FBX read back is not the model's size: {f} m against {g} m")
+    maps = [l[4:] for l in blender_run(blender, "game_textures.py", str(src), str(tmp / "Textures"), name) if l.startswith("TEX ")]
     (d / "game").mkdir(exist_ok=True)
     final = d / "game" / out.name
     shutil.move(out, final)
-    return {"files": [str(final)], "checks": f"read back {' × '.join(f'{x:.3f}' for x in f)} m, as the GLB"}
+    if maps:
+        (d / "game" / "Textures").mkdir(exist_ok=True)
+        for m in maps:
+            shutil.move(tmp / "Textures" / m, d / "game" / "Textures" / m)
+    return {"files": [str(final)], "textures": len(maps),
+            "checks": f"read back {' × '.join(f'{x:.3f}' for x in f)} m, as the GLB; "
+                      + (f"{len(maps)} texture files in game/Textures/" if maps else "no texture to write")}
 
 
 def ar(blender: str, d: Path, name: str, src: Path, tmp: Path) -> dict:
@@ -103,7 +115,7 @@ def main() -> int:
         for k, r in out["outputs"].items():
             files = ", ".join(str(Path(f).relative_to(d)) for f in r["files"])
             lines.append(f"- {files}: kiln's settings, tools/export_outputs.py from {src.name} — {r['checks']}")
-        with log.open("a") as f:
+        with log.open("a", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         out["ok"] = True
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:

@@ -13,6 +13,7 @@ import json
 import mimetypes
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -324,6 +325,21 @@ def make_handler(studio: Studio, port_ref: list[int]):
             if self.command != "HEAD":
                 self.wfile.write(body)
 
+        def _send_open_file(self, f, name: str) -> None:
+            """A zip too big for memory: its length first, then a piece at a time."""
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(f.seek(0, 2)))
+            self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(name)}")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            f.seek(0)
+            if self.command != "HEAD":
+                try:
+                    shutil.copyfileobj(f, self.wfile, 1 << 20)
+                except ConnectionError:   # the download was cancelled
+                    self.close_connection = True
+
         def _json(self, obj, code: int = 200) -> None:
             self._send(code, json.dumps(obj).encode(), "application/json")
 
@@ -487,6 +503,23 @@ def make_handler(studio: Studio, port_ref: list[int]):
                     return self._send(200, data, "application/zip",
                                       {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}",
                                        "Cache-Control": "no-store"})
+                if parts == ["api", "outputs"]:
+                    # The dialog for several models: each one's outputs, as in its own.
+                    lang = parse_qs(urlparse(self.path).query).get("lang", ["en"])[0]
+                    with studio.lock:
+                        assets = list(studio.assets.values())
+                    return self._json(handoff.listing_all(project, assets, lang))
+                if parts == ["api", "package"]:
+                    # Several models in one zip, a folder each: ids, one per line.
+                    q = parse_qs(urlparse(self.path).query)
+                    ids = list(dict.fromkeys(x for x in q.get("ids", [""])[0].split("\n") if x))
+                    if not ids:
+                        raise ValueError("which models? (ids, one per line)")
+                    name, f = handoff.make_bundle(project, [studio.asset(i) for i in ids], q.get("lang", ["en"])[0],
+                                                  q["outs"][0].split(",") if q.get("outs") else None,
+                                                  q.get("sheet", ["1"])[0] != "0")
+                    with f:
+                        return self._send_open_file(f, name)
                 if parts[:2] == ["api", "asset"] and len(parts) == 3:
                     a = studio.asset(parts[2])
                     sl.observe(project, a)

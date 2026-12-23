@@ -41,6 +41,7 @@
     <nav id="list" aria-label="Model list" data-i18n-attr="aria-label"></nav>
     <footer class="lfoot">
       <span id="project" class="dim mono" title=""></span>
+      <button class="btn icon sm ghost" id="t-several" aria-label="Download several models" title="Download several models in one zip, a folder each" data-i18n-attr="aria-label,title"><svg viewBox="0 0 24 24"><path d="M4 8h16v11H4zM6 4.5h12M12 10.5v5M9.5 13.2l2.5 2.5 2.5-2.5"/></svg></button>
       <button class="btn icon sm ghost" id="t-import" aria-label="Import a model" title="Import a model: or drop a file anywhere" data-i18n-attr="aria-label,title"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg></button>
       <button class="btn icon sm ghost" id="t-create" aria-label="Ask Claude for a new model" title="Create: ask Claude for a new model" data-i18n-attr="aria-label,title"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
       <button class="btn icon sm ghost" id="t-settings" aria-label="Settings" title="Settings" data-i18n-attr="aria-label,title"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
@@ -396,7 +397,18 @@
     <div id="dl-list"></div>
     <label class="dl-sheet"><input type="checkbox" id="dl-sheet" checked><span><b data-i18n>Add a sheet</b><span class="dim" data-i18n>What each file is for, its size, its triangles, the licences: to send with the files.</span></span></label>
   </div>
-  <footer class="dl-foot"><span class="dim" id="dl-sum"></span><a class="btn accent" id="dl-go" download autofocus data-i18n>Download</a></footer>
+  <footer class="dl-foot"><span class="dim" id="dl-sum"></span><span class="dl-acts"><button class="btn" id="dl-several" type="button" data-i18n>Several models…</button><a class="btn accent" id="dl-go" download autofocus data-i18n>Download</a></span></footer>
+</dialog>
+<dialog id="dlm" aria-labelledby="dlm-title">
+  <header class="set-head"><h3 id="dlm-title" data-i18n>Download several models</h3><form method="dialog"><button class="btn sm" data-i18n>Close</button></form></header>
+  <div class="dlm-top">
+    <input id="dlm-q" type="search" placeholder="Find a model" autocomplete="off" spellcheck="false" aria-label="Find a model" data-i18n-attr="placeholder,aria-label">
+    <label class="dlm-all"><input type="checkbox" id="dlm-all"><span data-i18n>Select all</span></label>
+    <div id="dlm-outs" class="dl-fins" role="group" aria-label="Outputs to include" data-i18n-attr="aria-label"></div>
+  </div>
+  <div class="dl-body" id="dlm-list"></div>
+  <label class="dl-sheet"><input type="checkbox" id="dlm-sheet" checked><span><b data-i18n>Add the sheets</b><span class="dim" data-i18n>One in each model's folder: its files, where its textures go in Unity and Unreal, its licences. And a list of the models at the top.</span></span></label>
+  <footer class="dl-foot"><span class="dim" id="dlm-sum" aria-live="polite"></span><a class="btn accent" id="dlm-go" download data-i18n>Download</a></footer>
 </dialog>
 <dialog id="confirm"><p></p><p class="cf-note dim small" hidden></p><form method="dialog"><button class="btn" value="cancel" data-i18n>Cancel</button><button class="btn accent" value="ok">OK</button></form></dialog>
 

@@ -34,7 +34,7 @@ a 16 MB `_final.glb` for a 724-triangle chair. **`_final.glb` is written only af
 this phase** — before it, the export is `_original.glb`, scripted assets included.
 
 **Each output in its own folder** of the model's: the web one is `web/{name}_final.glb`;
-game `game/{name}_game.fbx`, AR `ar/{name}_ar.usdz` + `ar/{name}_ar.glb`, print
+game `game/{name}_game.fbx` + `game/Textures/`, AR `ar/{name}_ar.usdz` + `ar/{name}_ar.glb`, print
 `print/{name}_print.3mf` + `print/{name}_print_{part}.stl` — made when asked, never
 empty folders (`references/naming-conventions.md` § Outputs). The source stays at the root:
 `_original.glb`, the `.blend`, the log, the preview.
@@ -66,7 +66,8 @@ Load `references/export-targets.md`.
 ```
 By target:
     glTF/GLB → Principled BSDF only, Draco/meshopt per optimize choice
-    FBX → Apply Transform, scale 1.0, version 7.4
+    FBX → Apply Transform, scale 1.0, version 7.4; then game/Textures/ (tools/game_textures.py):
+          the FBX has no slot for roughness, metallic and occlusion
     USDZ → Blender: `tools/glb_to_usdz.py` on the AR GLB (export-targets.md § USDZ)
     Print → STL, global_scale=1000 (mm); 3MF too if the extension is installed
 ```

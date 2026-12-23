@@ -270,13 +270,14 @@ model's folder, found by name (`naming-conventions.md` § Outputs). ✓: up to d
 before the model's shape last changed (`sl.shape_since`: read off `_original.glb` — bounds and transforms, not materials, so new finishes leave the outputs ✓), to redo ("Redo it"). One there opens in the view (an STL or a 3MF in
 millimetres, as on the printer's bed); one missing has "+": Game and AR are made by Studio
 itself, in seconds and without Claude — `tools/export_outputs.py`: from `_original.glb`, the
-FBX with kiln's settings read back at the model's size, the AR GLB (the _original as it is)
+FBX with kiln's settings read back at the model's size and its `game/Textures/`, the AR GLB (the _original as it is)
 and the USDZ (`tools/glb_to_usdz.py`) passing `usdchecker --arkit`, a line in the log; a
 failed check offers "Ask Claude". 3D print goes to Claude (print_check, parts, walls); with
 Claude off in Studio, its request is copied for Claude Code. "Download" opens a
 dialog: each output checked, with its files, their size and use (`/api/asset/<id>/outputs`),
 and "Add a sheet". One file alone without the sheet downloads as is; otherwise a zip
-(`/api/asset/<id>/package?outs=…&sheet=0|1`, `studio/handoff.py`): each output in its folder,
+(`/api/asset/<id>/package?outs=…&sheet=0|1`, `studio/handoff.py`): each output in its folder
+(the game's with its `Textures/`, and in the sheet the slot of each in Unity and Unreal),
 and the sheet — README.md, LISEZ-MOI.md or อ่านก่อน.md, by language — with the size, each file's use and triangles, the outputs to
 redo, and the licences of the log; never the source nor kiln's working files. Its
 variations are listed too, ticked by default (the user unticks): each goes in
@@ -287,6 +288,13 @@ viewers without finishes show; the package's web and Android GLBs are rewritten 
 those (`handoff.with_finishes`: the JSON, then `gltf-transform prune` and Draco again
 when it is installed, so the left-out textures go), the project's files keep them all;
 FBX, USDZ and print keep the model's material (`&finishes=` names, `&shown=`).
+
+**Several models in one zip:** the button under the list, "Several models…" in the download
+dialog, or ⌘K → "Download several models". Tick the models (a folder's box ticks all of it,
+the search narrows them) and the kinds of output; those with none are greyed. The zip
+(`/api/package?ids=<one per line>&outs=…&sheet=0|1`) has a folder per model, as its own
+download has it, and a list at the top; two models of the same name get their parent
+folder's in front (`batch-office_chair/`). Their variations are models of the list too.
 
 **Phone** (a model with an AR or web output): a QR code to see it in AR on the phone, on
 the same Wi-Fi. Studio itself stays on 127.0.0.1 (it writes files and runs Claude); a

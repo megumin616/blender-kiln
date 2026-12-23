@@ -24,12 +24,15 @@ import threading
 import time
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import checks  # noqa: E402
 import estimate  # noqa: E402
 import server  # noqa: E402
+import setup_status  # noqa: E402
 import studio  # noqa: E402
 import studiolib as sl  # noqa: E402
 
@@ -736,6 +739,59 @@ class Exports(Base):
         self.assertFalse(json.loads(r.stdout)["ok"])
         self.assertEqual(list(e.iterdir()), [])
 
+@unittest.skipUnless(setup_status.blender_paths(), "needs Blender")
+class GameTextures(Base):
+    def test_the_maps_an_fbx_has_no_slot_for(self) -> None:
+        """Metallic 200, roughness 100 at a factor of 0.5, occlusion 40: where Unity and Unreal read them."""
+        def image(r: int, g: int, b: int) -> bytes:
+            rows = (b"\0" + bytes((r, g, b)) * 4) * 4
+            chunk = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d))
+            return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0)) \
+                + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+        pics = [("T_Box_BaseColor", image(180, 90, 30)), ("T_Box_ORM", image(40, 100, 200)), ("bump", image(128, 200, 255))]
+        d = self.tmp / "generated-assets" / "tin-box"
+        tri = struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0) + struct.pack("<6f", 0, 0, 1, 0, 0, 1)
+        views, blob = [{"buffer": 0, "byteOffset": 0, "byteLength": 36}, {"buffer": 0, "byteOffset": 36, "byteLength": 24}], tri
+        for _n, p in pics:
+            views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(p)})
+            blob += p + b"\0" * (-len(p) % 4)
+        g = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": "SM_Box"}],
+             "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "material": 0}]}],
+             "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+                           {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2"}],
+             "materials": [{"name": "M_Tin", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "roughnessFactor": 0.5,
+                            "metallicRoughnessTexture": {"index": 1}}, "occlusionTexture": {"index": 1}, "normalTexture": {"index": 2}},
+                           {"name": "M_Unused", "emissiveTexture": {"index": 0}}],
+             "textures": [{"source": i} for i in range(3)], "bufferViews": views, "buffers": [{"byteLength": len(blob)}],
+             "images": [{"name": n, "mimeType": "image/png", "bufferView": 2 + i} for i, (n, _p) in enumerate(pics)]}
+        j = json.dumps(g).encode()
+        j += b" " * (-len(j) % 4)
+        d.mkdir(parents=True)
+        (d / "tin-box_original.glb").write_bytes(b"glTF" + struct.pack("<II", 2, 28 + len(j) + len(blob)) + struct.pack("<I", len(j)) + b"JSON" + j
+                                                 + struct.pack("<I", len(blob)) + b"BIN\0" + blob)
+        tool = Path(__file__).resolve().parent.parent / "tools" / "export_outputs.py"
+        (d / "tin-box_log.md").write_text("# กล่อง\n", encoding="utf-8")
+        r = subprocess.run([sys.executable, str(tool), str(d), "game", "--blender", setup_status.blender_paths()[0]],
+                           capture_output=True, text=True, timeout=300)
+        out = json.loads(r.stdout.strip().splitlines()[-1])
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["outputs"]["game"]["textures"], 5)
+        self.assertIn("5 texture files in game/Textures/", (d / "tin-box_log.md").read_text(encoding="utf-8"))
+        tex = d / "game" / "Textures"
+
+        def first(name: str) -> tuple[int, ...]:
+            b = (tex / name).read_bytes()
+            n, raw = {2: 3, 6: 4}[b[25]], zlib.decompress(b"".join(
+                b[m.start() + 4:m.start() + 4 + struct.unpack(">I", b[m.start() - 4:m.start()])[0]] for m in re.finditer(b"IDAT", b)))
+            return tuple(raw[1:1 + n])
+        self.assertEqual(sorted(p.name for p in tex.iterdir()), [
+            "T_Box_BaseColor.png", "T_Box_MetallicSmoothness_Unity.png", "T_Box_Normal_Unity.png", "T_Box_Normal_Unreal.png", "T_Box_ORM.png"])
+        self.assertEqual((tex / "T_Box_BaseColor.png").read_bytes(), pics[0][1])      # as it is
+        self.assertEqual(first("T_Box_MetallicSmoothness_Unity.png"), (200, 40, 0, 205))   # 255 - 100 x 0.5
+        self.assertEqual(first("T_Box_ORM.png"), (40, 50, 200))
+        self.assertEqual(first("T_Box_Normal_Unity.png"), (128, 200, 255))
+        self.assertEqual(first("T_Box_Normal_Unreal.png"), (128, 55, 255))
+
 class Estimate(Base):
     def usage(self, *entries: dict) -> None:
         d = self.tmp / ".kiln-studio" / "claude"
@@ -1203,6 +1259,71 @@ class Api(Base):
         self.assertIn("## Variante · crate-red", sheet)
         self.assertIn("> Painted red", sheet)
         self.assertIn("| variantes/crate-red/web/ |", sheet)
+
+    def zipped(self, path: str) -> tuple[str, zipfile.ZipFile]:
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        c.request("GET", path, headers={"Host": f"127.0.0.1:{self.port}"})
+        r = c.getresponse()
+        data = r.read()
+        self.assertEqual(r.status, 200, data[:200])
+        self.assertEqual(int(r.getheader("Content-Length")), len(data))
+        c.close()
+        return r.getheader("Content-Disposition"), zipfile.ZipFile(io.BytesIO(data))
+
+    def game(self, folder: Path) -> None:
+        """A game output as kiln leaves it: the FBX and its texture files."""
+        n = folder.name
+        glb(folder / f"{n}_original.glb")
+        (folder / "game" / "Textures").mkdir(parents=True)
+        (folder / "game" / f"{n}_game.fbx").write_bytes(b"Kaydara FBX Binary")
+        for m in ("BaseColor", "MetallicSmoothness_Unity", "Normal_Unity"):
+            (folder / "game" / "Textures" / f"T_{n}_{m}.png").write_bytes(png(8, 8))
+        (folder / "game" / "Textures" / "notes.txt").write_text("a working file")
+        (folder / "game" / "Textures" / ".decode.png").write_bytes(png(8, 8))
+        (folder / "textures").mkdir()
+        (folder / "textures" / "bake.png").write_bytes(png(8, 8))   # the source's: stays
+
+    def test_the_game_output_goes_with_its_textures(self) -> None:
+        self.game(self.tmp / "generated-assets" / "lamp")
+        self.studio.refresh()
+        _, z = self.zipped("/api/asset/generated-assets%2Flamp/package?lang=en")
+        self.assertEqual(sorted(z.namelist()), [
+            "lamp/README.md", "lamp/game/Textures/T_lamp_BaseColor.png", "lamp/game/Textures/T_lamp_MetallicSmoothness_Unity.png",
+            "lamp/game/Textures/T_lamp_Normal_Unity.png", "lamp/game/lamp_game.fbx"])
+        sheet = z.read("lamp/README.md").decode()
+        self.assertIn("| game/Textures/ | 3 files |", sheet)
+        self.assertIn("| `_MetallicSmoothness_Unity` | Metallic Map", sheet)
+        self.assertNotIn("`_ORM`", sheet)   # only the kinds that are there
+        # The dialog: the folder is one entry, that says how many files it holds.
+        _, d = self.req("GET", "/api/asset/generated-assets%2Flamp/outputs?lang=en")
+        self.assertEqual([(f["path"], f["count"]) for f in d["outputs"][0]["files"]], [("game/lamp_game.fbx", 1), ("game/Textures/", 3)])
+
+    def test_several_models_in_one_zip_a_folder_each(self) -> None:
+        root = self.tmp / "generated-assets"
+        self.game(root / "lamp")
+        glb(root / "batch-a" / "chair" / "web" / "chair_final.glb")
+        glb(root / "batch-b" / "Chair" / "web" / "Chair_final.glb")
+        glb(root / "bare" / "bare_original.glb")
+        self.studio.refresh()
+        _, d = self.req("GET", "/api/outputs?lang=en")
+        by = {m["name"]: [o["out"] for o in m["outputs"]] for m in d["models"]}
+        self.assertEqual((by["lamp"], by["chair"], by["bare"]), (["game"], ["web"], []))
+        ids = [m["id"] for m in d["models"] if m["name"] in ("lamp", "chair", "Chair", "bare")]
+        q = quote("\n".join([*ids, ids[0]]), safe="")
+        name, z = self.zipped(f"/api/package?lang=en&ids={q}")
+        self.assertIn("-3-models.zip", name)
+        self.assertIsNone(z.testzip())
+        # Two of the same name (Windows takes Chair for chair): their folder's name tells them apart.
+        self.assertEqual({n.split("/")[0] for n in z.namelist()}, {"README.md", "lamp", "batch-a_chair", "batch-b_Chair"})
+        self.assertIn("lamp/game/Textures/T_lamp_BaseColor.png", z.namelist())
+        self.assertIn("batch-a_chair/README.md", z.namelist())
+        self.assertIn("| lamp/ | Game |", z.read("README.md").decode())
+        # Only the outputs asked for, no sheet: the models without them are left out.
+        name, z = self.zipped(f"/api/package?lang=en&outs=game&sheet=0&ids={q}")
+        self.assertEqual({n.split("/")[0] for n in z.namelist()}, {"lamp"})
+        self.assertEqual(self.req("GET", f"/api/package?outs=print&ids={q}")[0], 400)
+        self.assertEqual(self.req("GET", "/api/package?ids=")[0], 400)
+        self.assertEqual(self.req("GET", "/api/package?ids=nope")[0], 404)
 
     def test_decline_route(self) -> None:
         (self.tmp / "generated-assets" / "crate" / "crate.blend").write_bytes(b"BLENDER")

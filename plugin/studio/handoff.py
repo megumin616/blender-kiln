@@ -1,10 +1,12 @@
-"""A model's hand-off: every output in one zip, with a sheet that says what each file is for.
+"""A model's hand-off, or several models': every output in one zip, with a sheet that says what each file is for.
 
     listing(project, asset, lang)                              -> the outputs, the variations (the dialog)
     make_package(project, asset, lang, outs, sheet, variants)  -> (zip name, zip bytes)
+    listing_all(project, assets, lang)                         -> each model's outputs (the dialog for several)
+    make_bundle(project, assets, lang, outs, sheet)            -> (zip name, an open temporary file): a folder per model
 
 The outputs keep their folders (web/, game/, ar/, print/; a final at the root, from
-before, goes in web/). Only the deliverables: a print's working .blend or a check's
+before, goes in web/), and game/ its texture files (game/Textures/). Only the deliverables: a print's working .blend or a check's
 report stay in the project, and so does the source (.blend, _original, the log). The
 sheet (LISEZ-MOI.md in French, README.md otherwise) gives the size, each file's use,
 its triangles, the outputs made before the model last changed, and the licences the
@@ -15,11 +17,13 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
 import zipfile
 from pathlib import Path
+from typing import IO
 
 import checks
 import studiolib as sl
@@ -41,6 +45,18 @@ WORDS = {
         "outs": {"web": "Web", "game": "Game", "ar": "AR", "print": "3D print"},
         "variant": "Variation · {name}", "variants_dir": "variations",
         "finishes": " — {n} finishes (glTF material variants): {list}",
+        "tex_use": "the textures for Unity and Unreal", "tex_files": "{n} files", "tex": "The textures: where each goes",
+        "tex_help": "The FBX has no slot for roughness, metallic and occlusion: connect these in the engine. By the end of the file's name:",
+        "tex_head": "| Name ends in | Unity | Unreal |",
+        "tex_slots": {
+            "_BaseColor": ("Base Map (Albedo)", "Base Color"),
+            "_MetallicSmoothness_Unity": ("Metallic Map, smoothness from its alpha; the same file in Occlusion Map; HDRP: Mask Map. Untick sRGB", "—"),
+            "_Normal_Unity": ("Normal Map, with Texture Type: Normal map", "—"),
+            "_Normal_Unreal": ("—", "Normal"),
+            "_ORM": ("—", "R Ambient Occlusion, G Roughness, B Metallic. Untick sRGB"),
+            "_Emissive": ("Emission Map, with a white colour", "Emissive Color")},
+        "bundle": "{n} models", "bundle_name": "{project}-{n}-models", "bundle_head": "| Folder | Outputs | Size |",
+        "bundle_text": "A folder per model, each with its own sheet: its files, where its textures go, its licences.",
     },
     "fr": {
         "sheet": "LISEZ-MOI.md", "made": "Préparé avec kiln le {date}", "size": "{x} × {y} × {z} cm (largeur × profondeur × hauteur)",
@@ -58,6 +74,18 @@ WORDS = {
         "outs": {"web": "Web", "game": "Jeu", "ar": "AR", "print": "Impression 3D"},
         "variant": "Variante · {name}", "variants_dir": "variantes",
         "finishes": " — {n} finitions (variantes de matériaux glTF) : {list}",
+        "tex_use": "les textures pour Unity et Unreal", "tex_files": "{n} fichiers", "tex": "Les textures : où va chacune",
+        "tex_help": "Le FBX n'a pas de place pour la rugosité, le métal et l'occlusion : à brancher dans le moteur. Selon la fin du nom du fichier :",
+        "tex_head": "| Le nom finit par | Unity | Unreal |",
+        "tex_slots": {
+            "_BaseColor": ("Base Map (Albedo)", "Base Color"),
+            "_MetallicSmoothness_Unity": ("Metallic Map, smoothness prise dans son alpha ; le même fichier dans Occlusion Map ; HDRP : Mask Map. Décocher sRGB", "—"),
+            "_Normal_Unity": ("Normal Map, avec Texture Type : Normal map", "—"),
+            "_Normal_Unreal": ("—", "Normal"),
+            "_ORM": ("—", "R Ambient Occlusion, G Roughness, B Metallic. Décocher sRGB"),
+            "_Emissive": ("Emission Map, avec une couleur blanche", "Emissive Color")},
+        "bundle": "{n} modèles", "bundle_name": "{project}-{n}-modeles", "bundle_head": "| Dossier | Sorties | Taille |",
+        "bundle_text": "Un dossier par modèle, chacun avec sa fiche : ses fichiers, où vont ses textures, ses licences.",
     },
     "th": {
         "sheet": "อ่านก่อน.md", "made": "จัดเตรียมด้วย kiln เมื่อ {date}", "size": "{x} × {y} × {z} ซม. (กว้าง × ลึก × สูง)",
@@ -75,8 +103,24 @@ WORDS = {
         "outs": {"web": "เว็บ", "game": "เกม", "ar": "AR", "print": "พิมพ์ 3D"},
         "variant": "แบบดัดแปลง · {name}", "variants_dir": "variations",
         "finishes": " — {n} ผิววัสดุ (glTF material variants): {list}",
+        "tex_use": "เท็กซ์เจอร์สำหรับ Unity และ Unreal", "tex_files": "{n} ไฟล์", "tex": "เท็กซ์เจอร์: ไฟล์ไหนใส่ช่องไหน",
+        "tex_help": "FBX ไม่มีช่องเก็บค่าความด้าน โลหะ และเงาตามซอก (occlusion) ต้องต่อไฟล์เหล่านี้ในเอนจินเอง ดูจากท้ายชื่อไฟล์:",
+        "tex_head": "| ท้ายชื่อไฟล์ | Unity | Unreal |",
+        "tex_slots": {
+            "_BaseColor": ("Base Map (Albedo)", "Base Color"),
+            "_MetallicSmoothness_Unity": ("Metallic Map โดยใช้ smoothness จาก alpha และใส่ไฟล์เดียวกันใน Occlusion Map; HDRP: Mask Map; ปิด sRGB", "—"),
+            "_Normal_Unity": ("Normal Map โดยตั้ง Texture Type เป็น Normal map", "—"),
+            "_Normal_Unreal": ("—", "Normal"),
+            "_ORM": ("—", "R Ambient Occlusion, G Roughness, B Metallic; ปิด sRGB"),
+            "_Emissive": ("Emission Map โดยตั้งสีเป็นสีขาว", "Emissive Color")},
+        "bundle": "{n} โมเดล", "bundle_name": "{project}-{n}-models", "bundle_head": "| โฟลเดอร์ | ไฟล์ส่งออก | ขนาด |",
+        "bundle_text": "หนึ่งโฟลเดอร์ต่อหนึ่งโมเดล แต่ละโฟลเดอร์มีใบอธิบายของตัวเอง: มีไฟล์อะไร เท็กซ์เจอร์ใส่ช่องไหน และสัญญาอนุญาต",
     },
 }
+
+
+# The textures beside an FBX. Not zipped again: they are compressed already.
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".tga", ".tif", ".tiff", ".exr", ".webp")
 
 
 def output_of(v: sl.Variant) -> str | None:
@@ -120,17 +164,38 @@ def contents(a: sl.Asset, project: sl.Project | None = None) -> tuple[list[tuple
                     files.append((out, folder, f))
         else:
             files.append((out, folder, v.path))
+            if out == "game" and v.path.parent.name == out:
+                # What the FBX cannot carry: game/Textures/ (the folders under game/ as they are).
+                files += [(out, f"{folder}/{f.parent.relative_to(v.path.parent).as_posix()}".removesuffix("/."), f)
+                          for f in sorted(v.path.parent.rglob("*"))
+                          if f.suffix.lower() in IMAGE_EXTS and f.is_file()
+                          and not any(p.startswith(".") for p in f.relative_to(v.path.parent).parts)]
     uniq: dict[tuple[str, str], tuple[str, str, Path]] = {}
     for out, folder, f in files:   # a final at the root and one in web/: the first, once
         uniq.setdefault((folder, f.name), (out, folder, f))
     order = ["web", "game", "ar", "print"]
-    return sorted(uniq.values(), key=lambda x: (order.index(x[0]), x[2].suffix.lower() != ".3mf", x[2].name)), stale
+    return sorted(uniq.values(), key=lambda x: (order.index(x[0]), x[2].suffix.lower() in IMAGE_EXTS, x[1],
+                                                x[2].suffix.lower() != ".3mf", x[2].name)), stale
+
+
+def grouped(files: list[tuple[str, str, Path]]) -> list[tuple[str, str, list[Path]]]:
+    """The same, a folder of textures as one entry: (output, folder, paths)."""
+    rows: list[tuple[str, str, list[Path]]] = []
+    for out, folder, f in files:
+        tex = f.suffix.lower() in IMAGE_EXTS
+        if tex and rows and rows[-1][1] == folder and rows[-1][2][0].suffix.lower() in IMAGE_EXTS:
+            rows[-1][2].append(f)
+        else:
+            rows.append((out, folder, [f]))
+    return rows
 
 
 def use_of(out: str, f: Path, lang: str = "en") -> str:
     """What a file is for, in a line."""
     w = WORDS.get(lang, WORDS["en"])
     ext = f.suffix.lower()
+    if ext in IMAGE_EXTS:
+        return w["tex_use"]
     fin = ""
     if ext in (".glb", ".gltf"):
         names = [v.get("name", "") for v in (sl.read_gltf_json(f).get("extensions") or {}).get("KHR_materials_variants", {}).get("variants", [])]
@@ -154,10 +219,18 @@ def variants_of(project: sl.Project, a: sl.Asset) -> list[sl.Asset]:
 def _rows(project: sl.Project, a: sl.Asset, lang: str) -> list[dict]:
     files, stale = contents(a, project)
     rows: dict[str, dict] = {}
-    for out, folder, f in files:
+    for out, folder, fs in grouped(files):
         r = rows.setdefault(out, {"out": out, "stale": out in stale, "files": []})
-        r["files"].append({"path": f"{folder}/{f.name}", "file": f.relative_to(project.root).as_posix(), "size": f.stat().st_size, "use": use_of(out, f, lang)})
+        f, tex = fs[0], fs[0].suffix.lower() in IMAGE_EXTS
+        # count: how many files an entry stands for (a folder of textures is one entry).
+        r["files"].append({"path": f"{folder}/" if tex else f"{folder}/{f.name}", "file": f.relative_to(project.root).as_posix(),
+                           "size": sum(x.stat().st_size for x in fs), "count": len(fs), "use": use_of(out, f, lang)})
     return list(rows.values())
+
+
+def listing_all(project: sl.Project, assets: list[sl.Asset], lang: str = "en") -> dict:
+    """Every model and its outputs, for the dialog that downloads several."""
+    return {"models": [{"id": a.id, "name": a.name, "outputs": _rows(project, a, lang)} for a in assets]}
 
 
 def listing(project: sl.Project, a: sl.Asset, lang: str = "en") -> dict:
@@ -173,8 +246,11 @@ def listing(project: sl.Project, a: sl.Asset, lang: str = "en") -> dict:
 
 def _table(files: list[tuple[str, str, Path]], stale: list[str], w: dict, lang: str, prefix: str = "") -> list[str]:
     lines = [w["head"], "|---|---|---|---|---|"]
-    for out, folder, f in files:
-        ext = f.suffix.lower()
+    for out, folder, fs in grouped(files):
+        f, ext = fs[0], fs[0].suffix.lower()
+        if ext in IMAGE_EXTS:
+            lines.append(f"| {prefix}{folder}/ | {w['tex_files'].format(n=len(fs))} | {use_of(out, f, lang)} | {_kb(sum(x.stat().st_size for x in fs), lang)} | — |")
+            continue
         st = sl.stl_stats(f) if ext == ".stl" else sl.threemf_stats(f) if ext == ".3mf" else \
             sl.gltf_stats(f) if ext in (".glb", ".gltf") else {}
         tris = st.get("tris")
@@ -182,6 +258,13 @@ def _table(files: list[tuple[str, str, Path]], stale: list[str], w: dict, lang: 
     if stale:
         lines += ["", w["stale"].format(outs=", ".join(w["outs"][o] for o in stale))]
     return lines
+
+
+def _texture_slots(files: list[tuple[str, str, Path]], w: dict) -> list[str]:
+    """Where each kind of texture goes in Unity and Unreal, for the kinds that are there."""
+    stems = [f.stem for _o, _fo, f in files if f.suffix.lower() in IMAGE_EXTS]
+    rows = [f"| `{end}` | {u} | {ue} |" for end, (u, ue) in w["tex_slots"].items() if any(s.endswith(end) for s in stems)]
+    return ["", f"## {w['tex']}", "", w["tex_help"], "", w["tex_head"], "|---|---|---|", *rows] if rows else []
 
 
 def finish_state(path: Path) -> tuple[list[str], str | None]:
@@ -268,6 +351,72 @@ def make_package(project: sl.Project, a: sl.Asset, lang: str = "en", outs: list[
     variants: the variations to add (ids of models declined from this one), each in
     variants/<its name>/ with its outputs; finishes / shown: in the model's glTF files, only
     these finishes, this one shown by itself (the project's files keep them all)."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        write_package(z, a.name, project, a, lang, outs, sheet, variants, finishes, shown)
+    return f"{a.name}.zip", buf.getvalue()
+
+
+def make_bundle(project: sl.Project, assets: list[sl.Asset], lang: str = "en", outs: list[str] | None = None,
+                sheet: bool = True) -> tuple[str, IO[bytes]]:
+    """Several models in one zip, each in a folder of its own, as its own package has it; with
+    the sheets, one more at the top that lists them. A model with none of the outputs asked for
+    is left out. A temporary file, at its start: dozens of models with their textures weigh
+    gigabytes. Closing it deletes it."""
+    w = WORDS.get(lang, WORDS["en"])
+    picked = []
+    for a in assets:
+        files = [f for f in contents(a, project)[0] if outs is None or f[0] in outs]
+        if files:
+            picked.append((a, files))
+    if not picked:
+        raise ValueError("none of these models has the outputs asked for")
+    names = _folder_names([a for a, _ in picked])
+    buf = tempfile.TemporaryFile(prefix="kiln-bundle-")
+    try:
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            if sheet:
+                lines = [f"# {project.root.name} · {w['bundle'].format(n=len(picked))}", "", _made(w, lang), "", w["bundle_text"], "",
+                         w["bundle_head"], "|---|---|---|"]
+                for a, files in picked:
+                    kinds = ", ".join(w["outs"][o] for o in dict.fromkeys(f[0] for f in files))
+                    lines.append(f"| {names[a.id]}/ | {kinds} | {_kb(sum(f[2].stat().st_size for f in files), lang)} |")
+                z.writestr(w["sheet"], "\n".join([*lines, ""]))
+            for a, _files in picked:
+                write_package(z, names[a.id], project, a, lang, outs, sheet)
+        buf.seek(0)
+    except BaseException:
+        buf.close()
+        raise
+    base = re.sub(r'[\\/:*?"<>|]+', "-", w["bundle_name"].format(project=project.root.name, n=len(picked)))
+    return f"{base}.zip", buf
+
+
+def _folder_names(assets: list[sl.Asset]) -> dict[str, str]:
+    """A folder per model: its name, with its parent's when two share it (batch-office_chair).
+    Compared without case: Windows and macOS would unpack Chair/ into chair/."""
+    out: dict[str, str] = {}
+    taken: set[str] = set()
+    shared = [a.name.lower() for a in assets]
+    for a in assets:
+        parent = a.id.split("/")[-2] if "/" in a.id else ""
+        name = f"{parent}_{a.name}" if parent and shared.count(a.name.lower()) > 1 else a.name
+        k, unique = 2, name
+        while unique.lower() in taken:
+            unique, k = f"{name}-{k}", k + 1
+        taken.add(unique.lower())
+        out[a.id] = unique
+    return out
+
+
+def _made(w: dict, lang: str) -> str:
+    return w["made"].format(date=time.strftime("%d/%m/%Y" if lang in ("fr", "th") else "%Y-%m-%d"))
+
+
+def write_package(z: zipfile.ZipFile, root: str, project: sl.Project, a: sl.Asset, lang: str = "en", outs: list[str] | None = None,
+                  sheet: bool = True, variants: list[str] | None = None, finishes: list[str] | None = None,
+                  shown: str | None = None) -> None:
+    """One model into an open zip, under the folder root (make_package says the rest)."""
     w = WORDS.get(lang, WORDS["en"])
     cat = sl.load_catalog(project)["assets"]
     parts: list[tuple[sl.Asset, str]] = [(a, "")]
@@ -312,13 +461,14 @@ def make_package(project: sl.Project, a: sl.Asset, lang: str = "en", outs: list[
     dims = (sl.variant_stats(src) if src else None) or {}
     dims = dims.get("dimensions_blender") or next(
         ((sl.variant_stats(v) or {}).get("dimensions_blender") for v in a.variants if (sl.variant_stats(v) or {}).get("dimensions_blender")), None)
-    lines = [f"# {a.name}", "", w["made"].format(date=time.strftime("%d/%m/%Y" if lang in ("fr", "th") else "%Y-%m-%d"))
+    lines = [f"# {a.name}", "", _made(w, lang)
              + (" · " + w["size"].format(x=_num(dims[0] * 100, lang, 1), y=_num(dims[1] * 100, lang, 1), z=_num(dims[2] * 100, lang, 1)) if dims else ""), "",
              f"## {w['files']}", ""]
     lines += _table(packed[0][2], packed[0][3], w, lang)
     for x, prefix, files, stale in packed[1:]:
         text = (cat.get(x.id, {}).get("derived") or {}).get("text", "")
         lines += ["", f"## {w['variant'].format(name=x.name)}", "", *([f"> {text}", ""] if text else []), *_table(files, stale, w, lang, prefix)]
+    lines += _texture_slots([f for p in packed for f in p[2]], w)
     entries, logged, missing = [], False, False
     for x, *_ in packed:
         logp = project.root / x.log_file() if x.log_file() else None
@@ -337,14 +487,13 @@ def make_package(project: sl.Project, a: sl.Asset, lang: str = "en", outs: list[
     else:
         lines += [f"- {e['text']} — {w['lic_kind'][e['kind']]}" for e in entries]
     lines += ["", f"## {w['kept']}", "", w["kept_text"].format(dir=a.folder if a.folder != "." else a.id), ""]
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+    try:
         if sheet:
-            z.writestr(f"{a.name}/{w['sheet']}", "\n".join(lines))
+            z.writestr(f"{root}/{w['sheet']}", "\n".join(lines))
         for _x, prefix, files, _stale in packed:
             for _out, folder, f in files:
-                z.write(f, f"{a.name}/{prefix}{folder}/{f.name}")
-    if tmp:
-        shutil.rmtree(tmp, ignore_errors=True)
-    return f"{a.name}.zip", buf.getvalue()
-
+                z.write(f, f"{root}/{prefix}{folder}/{f.name}",
+                        zipfile.ZIP_STORED if f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") else None)
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)

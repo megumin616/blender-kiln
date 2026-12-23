@@ -190,6 +190,24 @@ bpy.ops.export_scene.fbx(
 )
 ```
 
+### The texture files beside the FBX: `game/Textures/`
+
+An FBX has no slot for roughness, metallic and occlusion: embedded or not, those maps are
+lost. Always write the files too, from the same GLB:
+
+```bash
+blender -b --factory-startup --python tools/game_textures.py -- <name>_original.glb game/Textures <name>
+```
+
+| Name ends in | Holds | Unity | Unreal |
+|---|---|---|---|
+| `_BaseColor`, `_Emissive` | the GLB's image as it is | Base Map, Emission Map | Base Color, Emissive Color |
+| `_MetallicSmoothness_Unity` | R metallic, G occlusion, A 1 − roughness | Metallic Map and Occlusion Map; HDRP: Mask Map (sRGB off) | — |
+| `_Normal_Unity` / `_Normal_Unreal` | Y+ (glTF's) / Y− (green flipped) | Normal Map | Normal |
+| `_ORM` | R occlusion, G roughness, B metallic | — | sRGB off |
+
+`tools/export_outputs.py` runs it with the FBX, and Studio's download puts the folder in the zip.
+
 ### Unity Specifics
 - Scale Factor: 1.0 (if Blender export is correct)
 - Materials need recreation in Unity (Blender materials don't transfer)
@@ -298,7 +316,7 @@ python3 tools/export_outputs.py <model folder> game ar
 ```
 
 From `<name>_original.glb`: `game/<name>_game.fbx` (`tools/glb_to_fbx.py`, the FBX settings
-above, read back: same size as the GLB) and `ar/<name>_ar.glb` + `ar/<name>_ar.usdz`
+above, read back: same size as the GLB), `game/Textures/` (`tools/game_textures.py`) and `ar/<name>_ar.glb` + `ar/<name>_ar.usdz`
 (`tools/glb_to_usdz.py`, `usdchecker --arkit` clean). Deterministic, a few seconds, a line
 in the log; a failed check writes nothing. Studio's "+ Game" / "+ AR" run it. Prefer it to
 a hand-written export script for these two targets.
@@ -315,7 +333,7 @@ Each format in its output folder (`naming-conventions.md` § Outputs):
 ```
 generated-assets/wooden-chair/
 ├── web/   wooden-chair_final.glb
-├── game/  wooden-chair_game.fbx
+├── game/  wooden-chair_game.fbx, Textures/
 └── ar/    wooden-chair_ar.usdz, wooden-chair_ar.glb
 ```
 

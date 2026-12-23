@@ -29,6 +29,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   translated like the rest, in French too.
 - Two finishes named in Thai get a USDZ each: `finish_slug` keeps Thai letters.
 
+### Added — several models in one zip, and the game's textures
+
+- Kiln Studio downloads several models at once: tick them, one zip, a folder each with its sheet
+  and a list at the top (`GET /api/package`, `GET /api/outputs`). Written to a temporary file, not
+  to memory.
+- `tools/game_textures.py` writes `game/Textures/` from a model's GLB, for Unity
+  (`_MetallicSmoothness_Unity` with the occlusion in its green, `_Normal_Unity`) and Unreal (`_ORM`,
+  `_Normal_Unreal`). `tools/export_outputs.py`, so Studio's "+ Game", runs it.
+
+### Fixed — the game download lacked its textures
+
+- The zip held the FBX alone, which has no slot for roughness, metallic and occlusion: it now holds
+  `game/Textures/`, and the sheet says where each file goes in Unity and in Unreal.
+- `tools/export_outputs.py` finds Blender in its Windows install folder, and writes the log in UTF-8.
+
 ### Changed — `mcp-for-blender` 2.7.0 in Kiln Studio
 
 - Studio's worker pins `mcp-for-blender` 2.7.0 (was 2.2.2), server and add-on. The add-on now keeps

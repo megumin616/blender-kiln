@@ -1319,6 +1319,8 @@ const fmtSize = (n) => {
   const fr = getLang() === 'fr', num = (x, d) => x.toLocaleString(locale(), { maximumFractionDigits: d });
   return n >= 1048576 ? `${num(n / 1048576, 1)} ${fr ? 'Mo' : 'MB'}` : n >= 1024 ? `${num(Math.round(n / 1024), 0)} ${fr ? 'Ko' : 'KB'}` : `${n} ${fr ? 'o' : 'B'}`;
 };
+// An entry can stand for a folder of textures: count says how many files.
+const countFiles = (files) => files.reduce((n, f) => n + f.count, 0);
 // The download dialog: every output there, checked; one file alone downloads as is, else a zip.
 async function openDownload() {
   const d = state.detail, dlg = $('#dl');
@@ -1330,12 +1332,12 @@ async function openDownload() {
     const meta = OUTPUTS.find((x) => x.key === o.out);
     return `<label class="dl-row"><input type="checkbox" data-dl-out="${o.out}" checked>
       <span class="dl-what"><b><i class="${o.stale ? 'stale' : 'ok'}" aria-hidden="true">${o.stale ? '↻' : '✓'}</i>${esc(t(meta.name))}${o.stale ? ` <span class="dl-warn">${esc(t('made before the model last changed'))}</span>` : ''}</b>
-      ${o.files.map((f) => `<span class="dl-file"><code>${esc(f.path)}</code><span class="dim" title="${esc(f.use)}">${esc(fmtSize(f.size))} · ${esc(f.use)}</span></span>`).join('')}</span></label>`;
+      ${o.files.map((f) => `<span class="dl-file"><code>${esc(f.path)}</code><span class="dim" title="${esc(f.use)}">${f.count > 1 ? `${esc(tp(f.count, '{n} file', '{n} files'))} · ` : ''}${esc(fmtSize(f.size))} · ${esc(f.use)}</span></span>`).join('')}</span></label>`;
   }).join('') + (fins.length ? `<h4 class="dl-sec">${esc(t('Finishes'))}</h4>
     <div class="dl-fins">${fins.map((n) => `<label class="dl-fin"><input type="checkbox" data-dl-fin="${esc(n)}" checked><span>${esc(n)}</span></label>`).join('')}</div>
     <div class="dl-shown"><span>${esc(t('Shown on opening'))}</span><span class="sel"><select id="dl-shown" aria-label="${esc(t('Finish shown on opening'))}"></select><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></span></div>
     <p class="dl-fhelp">${esc(t('In the web and Android files, the finishes ticked; the one shown on opening is what Quick Look and viewers without finishes show. The game, the iPhone and the print keep the model\'s material. The project\'s files keep every finish.'))}</p>` : '') + (vars.length ? `<h4 class="dl-sec">${esc(t('Its variations'))}</h4>${vars.map((v) => {
-    const n = v.outputs.reduce((k, o) => k + o.files.length, 0);
+    const n = countFiles(v.outputs.flatMap((o) => o.files));
     // Checked by default: the user unticks what is not to send.
     return `<label class="dl-row"><input type="checkbox" data-dl-var="${esc(v.id)}"${n ? ' checked' : ' disabled'}>
       <span class="dl-what"><b>${esc(v.name)}</b>${v.text ? `<span class="dim dl-vtext" title="${esc(v.text)}">${esc(v.text)}</span>` : ''}
@@ -1361,12 +1363,12 @@ async function openDownload() {
     const finQ = fins.length && (fon.length < fins.length || shown !== fin.shown) ? `&finishes=${enc(fon.join('\n'))}&shown=${enc(shown || '')}` : '';
     if (fins.length && !fon.length) { $('#dl-sum').textContent = t('Keep at least one finish.'); go.classList.add('disabled'); return; }
     if (!files.length) $('#dl-sum').textContent = t('Pick at least one output.');
-    else if (files.length === 1 && !sheet && !vpicked.length && !finQ) {
+    else if (countFiles(files) === 1 && !sheet && !vpicked.length && !finQ) {
       go.href = `${fileUrl(files[0].file)}?download=1`;
       $('#dl-sum').textContent = `${files[0].path.split('/').pop()} · ${fmtSize(size)}`;
     } else {
       go.href = `/api/asset/${enc(d.id)}/package?lang=${enc(getLang())}&outs=${picked.map((o) => o.out).join(',')}&sheet=${sheet ? 1 : 0}${vpicked.length ? `&variants=${vpicked.map((v) => enc(v.id)).join(',')}` : ''}${finQ}`;
-      $('#dl-sum').textContent = t('{n} files · {size} → {zip}', { n: files.length + (sheet ? 1 : 0), size: fmtSize(size), zip: `${d.name}.zip` });
+      $('#dl-sum').textContent = t('{n} files · {size} → {zip}', { n: countFiles(files) + (sheet ? 1 : 0), size: fmtSize(size), zip: `${d.name}.zip` });
     }
     go.classList.toggle('disabled', !files.length);
     go.setAttribute('aria-disabled', String(!files.length));
@@ -1374,10 +1376,82 @@ async function openDownload() {
   $$('input', dlg).forEach((i) => (i.onchange = () => { if (i.dataset.dlFin != null) syncShown(); sync(); }));
   $('#dl-shown', dlg)?.addEventListener('change', sync);
   $('#dl-go').onclick = (e) => { if ($('#dl-go').classList.contains('disabled')) e.preventDefault(); else setTimeout(() => dlg.close(), 0); };
+  $('#dl-several').onclick = () => { dlg.close(); openSeveral([d.id]); };
   sync();
   dlg.showModal();
   tip('download', '#dl-list');
 }
+// Several models in one zip, a folder each. The picks hold while the search narrows the list;
+// "Select all" and a folder's box act on the models shown.
+async function openSeveral(ids = []) {
+  const dlg = $('#dlm'), list = $('#dlm-list');
+  let models;
+  try { ({ models } = await api(`/api/outputs?lang=${getLang()}`)); } catch (e) { toast(esc(e.message), 'warn'); return; }
+  models = models.filter((m) => state.byId.has(m.id)).map((m) => ({ ...m, a: state.byId.get(m.id) }));
+  // What can be downloaded on top: the folders that have some, and those models in each.
+  const ready = new Set(models.filter((m) => m.outputs.length).map((m) => catOf(m.a)));
+  models.sort((x, y) => ready.has(catOf(y.a)) - ready.has(catOf(x.a)) || catOf(x.a).localeCompare(catOf(y.a))
+    || !!y.outputs.length - !!x.outputs.length || x.name.localeCompare(y.name));
+  const picked = new Set(ids), kinds = OUTPUTS.filter((o) => models.some((m) => m.outputs.some((x) => x.out === o.key)));
+  const off = new Set();   // the kinds of output left out
+  const outsOf = (m) => m.outputs.filter((o) => !off.has(o.out));
+  const can = (m) => outsOf(m).length > 0;
+  $('#dlm-q').value = '';
+  $('#dlm-outs').innerHTML = kinds.map((o) => `<label class="dl-fin"><input type="checkbox" data-dlm-out="${o.key}" checked><span>${esc(t(o.name))}</span></label>`).join('');
+  const shown = () => {
+    const q = $('#dlm-q').value.trim().toLowerCase();
+    return models.filter((m) => !q || m.id.toLowerCase().includes(q) || m.a.tags.some((x) => x.includes(q)));
+  };
+  const box = (el, ms) => {   // a box for several models: all, none, or some of them
+    const able = ms.filter(can), on = able.filter((m) => picked.has(m.id)).length;
+    el.disabled = !able.length;
+    el.checked = able.length > 0 && on === able.length;
+    el.indeterminate = on > 0 && on < able.length;
+  };
+  const sync = () => {
+    const rows = shown();
+    $$('[data-dlm]', list).forEach((i) => { i.checked = picked.has(i.dataset.dlm) && !i.disabled; });
+    $$('[data-dlm-cat]', list).forEach((i) => box(i, rows.filter((m) => catOf(m.a) === i.dataset.dlmCat)));
+    box($('#dlm-all'), rows);
+    const go = $('#dlm-go'), take = models.filter((m) => picked.has(m.id) && can(m)), files = take.flatMap((m) => outsOf(m).flatMap((o) => o.files));
+    $('#dlm-sum').textContent = !take.length ? t('Pick at least one model.')
+      : [tp(take.length, '{n} model', '{n} models'), tp(countFiles(files), '{n} file', '{n} files'), fmtSize(files.reduce((n, f) => n + f.size, 0))].join(' · ');
+    go.href = `/api/package?lang=${enc(getLang())}&outs=${kinds.filter((o) => !off.has(o.key)).map((o) => o.key).join(',')}&sheet=${$('#dlm-sheet').checked ? 1 : 0}&ids=${enc(take.map((m) => m.id).join('\n'))}`;
+    go.classList.toggle('disabled', !take.length);
+    go.setAttribute('aria-disabled', String(!take.length));
+  };
+  const draw = () => {
+    const groups = new Map();
+    for (const m of shown()) { const c = catOf(m.a); if (!groups.has(c)) groups.set(c, []); groups.get(c).push(m); }
+    list.innerHTML = [...groups].map(([c, ms]) => `<label class="dlm-cat"><input type="checkbox" data-dlm-cat="${esc(c)}"><span>${esc(c || t('project root'))}</span></label>${ms.map((m) => {
+      const outs = outsOf(m), files = outs.flatMap((o) => o.files), stale = outs.some((o) => o.stale);
+      return `<label class="dl-row dlm-row${files.length ? '' : ' none'}"><input type="checkbox" data-dlm="${esc(m.id)}"${files.length ? '' : ' disabled'}>
+        ${m.a.thumb ? `<img alt="" src="${esc(fileUrl(m.a.thumb))}">` : '<span class="ph"></span>'}
+        <span class="dl-what"><b title="${esc(m.id)}">${esc(m.name)}</b><span class="dim">${files.length
+          ? esc([outs.map((o) => t(OUTPUTS.find((x) => x.key === o.out).name)).join(', '), tp(countFiles(files), '{n} file', '{n} files'), fmtSize(files.reduce((n, f) => n + f.size, 0))].join(' · '))
+          : esc(m.outputs.length ? t('None of the outputs picked') : t('No output yet'))}${stale ? ` · <span class="dl-warn">${esc(t('made before the model last changed'))}</span>` : ''}</span></span></label>`;
+    }).join('')}`).join('') || `<p class="empty-list">${esc(t('No model matches.'))}</p>`;
+    sync();
+  };
+  const set = (ms, on) => { for (const m of ms) if (can(m)) on ? picked.add(m.id) : picked.delete(m.id); sync(); };
+  list.onchange = (e) => {
+    const i = e.target;
+    if (i.dataset.dlm != null) set(models.filter((m) => m.id === i.dataset.dlm), i.checked);
+    else if (i.dataset.dlmCat != null) set(shown().filter((m) => catOf(m.a) === i.dataset.dlmCat), i.checked);
+  };
+  $('#dlm-all').onchange = (e) => set(shown(), e.target.checked);
+  $('#dlm-outs').onchange = (e) => { const k = e.target.dataset.dlmOut; e.target.checked ? off.delete(k) : off.add(k); draw(); };
+  $('#dlm-q').oninput = draw;
+  $('#dlm-sheet').onchange = sync;
+  $('#dlm-go').onclick = (e) => {
+    if ($('#dlm-go').classList.contains('disabled')) { e.preventDefault(); return; }
+    toast(esc(t('Preparing the zip: the browser saves it once it is ready.')), 'ok');
+    setTimeout(() => dlg.close(), 0);
+  };
+  draw();
+  dlg.showModal();
+}
+$('#t-several').onclick = () => openSeveral();
 // What a request takes, said before it is sent (estimate.py): from this project's runs of
 // the same kind, else kiln's bench. Kept until a run ends (it changes the figures).
 const estimates = new Map();
@@ -3322,6 +3396,7 @@ welcomeCards.unshift(
 );
 paletteExtras.push((add) => {
   add('Help', 'Ask Claude for a new model', [], openCreate);
+  add('Help', 'Download several models', ['zip', 'export'], () => openSeveral());
   add('Help', 'Import a model file', [], () => $('#import-input').click());
 });
 
