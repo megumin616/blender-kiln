@@ -34,6 +34,7 @@ Reply in the language the user wrote the request in — not the language of the 
 | `/kiln optimize` | Optimize a GLB with gltf-transform/gltfpack (standalone) |
 | `/kiln convert` | Convert between formats (GLB→USDZ, GLB→FBX, etc.) |
 | `/kiln studio` | Open Kiln Studio, the browser viewer where the user pins notes on models; with notes waiting, act on them (`/kiln studio <asset>`) |
+| `/kiln order <id>` | Act on the note on a map piece that Map Studio sent back |
 | `/kiln help` | List all commands and usage |
 
 ### Argument routing
@@ -373,6 +374,7 @@ traps are there, not in the section:
 | `/kiln convert` | § /kiln convert | `export-targets.md` |
 | `/kiln search` | § /kiln search | `sourcing-strategy.md` |
 | `/kiln studio` | § /kiln studio | `studio.md` |
+| `/kiln order` | § /kiln order | `orders.md` |
 | `/kiln help` | — | print the Commands table and stop |
 
 **Kiln Studio shows what you are on.** When a command changes models a running Studio shows
@@ -442,7 +444,8 @@ Axis conversion at export is automatic.
 | Review rounds — the intent, the rounds, what to look for | `references/review-rounds.md` |
 | Pipeline [5c] RIG, [5d] ANIMATE | `references/pipeline-rig-animate.md` |
 | Pipeline [6] OPTIMIZE, [7] EXPORT | `references/pipeline-optimize-export.md` |
-| Standalone commands (status, inspect, cleanup, texture, animate, optimize, convert, search, studio, help) | `references/commands.md` |
+| Standalone commands (status, inspect, cleanup, texture, animate, optimize, convert, search, studio, order, help) | `references/commands.md` |
+| Orders from Map Studio: the folder, order.json, the shared materials | `references/orders.md` |
 | Blender MCP tools, the official Blender Lab MCP | `references/blender-mcp.md` |
 | Dependencies, `/kiln setup`, `/kiln models` | `references/setup.md` |
 | The log's template | `references/log-format.md` |

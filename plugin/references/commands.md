@@ -1,7 +1,7 @@
 # Standalone commands
 
 > Read for `/kiln status`, `inspect`, `cleanup`, `texture`, `animate`, `optimize`, `convert`,
-> `search`, `studio`, `help`: the section of the command, then do it. They work without the
+> `search`, `studio`, `order`, `help`: the section of the command, then do it. They work without the
 > pipeline. Rule numbers are SKILL.md's Iron Rules.
 
 These commands work independently — no need to run the full pipeline.
@@ -24,6 +24,7 @@ order you will take them; the first is active), `studio.py work next` after each
 - /kiln convert
 - /kiln search
 - /kiln studio
+- /kiln order
 - /kiln help
 
 ## /kiln status
@@ -217,6 +218,12 @@ and picked note the open page shows. `references/studio.md` § 11 has the other 
 Its Checks tab, and `studio.py checks <asset>`, read kiln's rules off the file — tier
 range, size, ground, texture cap, compression, licences — with the fidelity measure and,
 in a batch folder, the wizard's token estimate.
+
+## /kiln order
+
+`/kiln order <id>` acts on an order from Map Studio that the user sent back with a note: load
+`references/orders.md` and follow its § 6. Map Studio starts the orders themselves
+(`tools/order.py run`), and only the user passes one.
 
 ## /kiln help
 

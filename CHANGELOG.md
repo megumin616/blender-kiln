@@ -6,6 +6,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — orders from Map Studio
+
+- `tools/order.py run|pass|back <orders>/<id>` turns a map piece's draft into an optimized master,
+  its Unity files and pictures from before and after, and keeps `order.json` for Map Studio
+  (`references/orders.md`). A run that fails or is killed never looks finished, and leaves the files
+  of the last one; a blend changed by hand is exported, or kept aside, never overwritten.
+- `tools/master.py` makes the master: triangles nobody can see go, the rest is reduced within 2, 4
+  or 12 mm measured between the two surfaces, fine waves move to the normal map, and materials
+  that look the same are shared between pieces.
+- Both are **new code**. Tools of these names made six models on 2026-12-24 and 25 and were never
+  committed; they are lost. These were written from Map Studio's side of the contract and from those
+  six results, and are not the same: fewer triangles (3 to 48 % on the six) and more seconds.
+- `/kiln order <id>` acts on the note of a piece that was sent back.
+- `tools/test_order.py`, `tools/test_master.py`. `tools/game_textures.py` can be imported.
+
 ### Added — the game export says what Unity needs
 
 - `tools/export_outputs.py … game` writes `game/<name>_game.json` beside the FBX: the bounds in

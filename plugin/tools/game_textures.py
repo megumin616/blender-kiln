@@ -190,8 +190,9 @@ def main() -> None:
     print("MAPS", json.dumps(maps), flush=True)
 
 
-try:
-    main()
-except Exception as e:
-    print(f"FAILED {e!r}", flush=True)
-    sys.exit(1)
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        print(f"FAILED {e!r}", flush=True)
+        sys.exit(1)

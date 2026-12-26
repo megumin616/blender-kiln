@@ -672,6 +672,7 @@ needed.
 | `/kiln optimize` | Optimize a GLB with gltf-transform/gltfpack |
 | `/kiln convert` | Convert between formats (GLB↔USDZ↔FBX) |
 | `/kiln studio` | Open Kiln Studio; act on the notes pinned there (`/kiln studio <asset>`) |
+| `/kiln order <id>` | Act on the note on a map piece that Map Studio sent back |
 | `/kiln help` | List all commands and usage |
 
 </details>
@@ -701,8 +702,9 @@ interactive run of the skill: treat them as reference output and a conventions c
 | `plugin/references/review-rounds.md` | Review rounds for every asset: the intent before building, a fresh reviewer each round, the end on two clean readings (a character 6 rounds at least), what to look for, the log | ~155 |
 | `plugin/references/pipeline-rig-animate.md` | Pipeline [5c] RIG SELECTION (SkinTokens or Rigify, by measure) and [5d] ANIMATE (routes by subject) | ~96 |
 | `plugin/references/pipeline-optimize-export.md` | Pipeline [6] OPTIMIZE (auto preset, preview, outputs' folders) and [7] EXPORT | ~110 |
-| `plugin/references/commands.md` | Standalone commands: status, inspect, cleanup, texture, animate, optimize, convert, search, studio, help | ~220 |
+| `plugin/references/commands.md` | Standalone commands: status, inspect, cleanup, texture, animate, optimize, convert, search, studio, order, help | ~230 |
 | `plugin/references/blender-mcp.md` | The Blender MCP's tools: mcp-for-blender's current nine, the old surface, the official Blender Lab MCP's equivalents | ~140 |
+| `plugin/references/orders.md` | Orders from Map Studio: the folder, order.json and its states, what the master may change, the shared materials, acting on a note | ~120 |
 | `plugin/references/setup.md` | Dependencies, `/kiln setup` (detection, guided setup), `/kiln models` | ~160 |
 | `plugin/references/log-format.md` | The `{name}_log.md` template | ~58 |
 | `plugin/references/characters.md` | Rigging patterns, animation-ready skeleton, an animated creature (one skin, charm, QuadriFlow first, lid weights, matcap), export gotchas, Blender 5.x | ~990 |
@@ -726,6 +728,8 @@ interactive run of the skill: treat them as reference output and a conventions c
 | `plugin/tools/print_check.py` | 3D printing check, FDM or resin: raw edge counts, held parts, walls, overhangs, loss against the original, PrusaSlicer as second arbiter | ~850 |
 | `plugin/tools/cutout.swift` | Cuts the subject out of a photo with macOS Vision (14+), local and free — the alpha `fidelity_check` needs | ~30 |
 | `plugin/tools/flatten.py` | Makes a model's nearly flat faces exactly flat and lays it on the bed — curves, bevels and slopes untouched, the input never overwritten | ~290 |
+| `plugin/tools/order.py` | Runs an order from Map Studio: the master, the Unity files, pictures from before and after; `pass` and `back` | ~440 |
+| `plugin/tools/master.py` | A map piece's draft to its optimized master, in Blender: hidden triangles, a measured reduction, fine waves to a normal map, shared materials | ~1290 |
 | `plugin/tools/fit_coupon.py` | Writes the test print for a peg in a hole, diamond on its side or round standing up: one hole per clearance, one with a lead-in chamfer, the peg printed the way the model's is | ~235 |
 | `plugin/tools/review_sheet.py` | The review sheet of a round: six views and a close-up, in colour and in clay; a rigged model at rest, framed on its vertices | ~225 |
 | `plugin/tools/review_renders.py` | The review renders without a connected Blender: matcap and colour (textures or vertex colours), opposite three-quarters, top and under, framed on the vertices; close-ups along the surface's normal, at the check's thin spots or where asked | ~285 |
