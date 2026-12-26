@@ -28,6 +28,7 @@ import os
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -242,7 +243,13 @@ def make(order: Order, out: Path, given: str | None, by_hand: bool) -> dict:
                        *(["--keep-waves"] if o.get("keepWaves") else [])], "RESULT ", "master.py")
 
     order.step(2)
-    said = call([sys.executable, HERE / "export_outputs.py", out, "game", "--no-embed", "--blender", blender], '{"ok"', "export_outputs.py")
+    whole = out / f"{name}_original.glb"
+    master_glb = whole.read_bytes()
+    whole.write_bytes(turned(master_glb))                   # for Unity only: the GLBs, the blend and the pictures keep the draft's axes
+    try:
+        said = call([sys.executable, HERE / "export_outputs.py", out, "game", "--no-embed", "--blender", blender], '{"ok"', "export_outputs.py")
+    finally:
+        whole.write_bytes(master_glb)
     if not said["ok"]:
         raise RuntimeError(said["error"])
     fresh = out / "materials" / "new.json"
@@ -289,6 +296,28 @@ def make(order: Order, out: Path, given: str | None, by_hand: bool) -> dict:
             "moved": master["farthest"], "byHand": by_hand,
             "waves": [{"part": p["part"], "length": p["waves"][0], "height": p["waves"][1]} for p in master["parts"] if p.get("waves")],
             "pictures": pictures}
+
+
+def turned(glb: bytes) -> bytes:
+    """The model half round the vertical axis: a rotation of its top nodes, the meshes stay as they are.
+
+    Map Studio's (x, y, z) in a GLB is (x, y, -z) in Unity, and that is what an order's colliders are in.
+    The game export makes (-x, y, z) of it (export-targets.md). Between the two is half a turn."""
+    n = struct.unpack_from("<I", glb, 12)[0]
+    g, rest = json.loads(glb[20:20 + n]), glb[20 + n:]
+    for i in g["scenes"][g.get("scene", 0)]["nodes"]:
+        node = g["nodes"][i]
+        if "matrix" in node:
+            node["matrix"] = [-v if k % 4 in (0, 2) else v for k, v in enumerate(node["matrix"])]
+            continue
+        x, y, z, w = node.get("rotation", (0, 0, 0, 1))
+        node["rotation"] = [z, w, -x, -y]
+        if "translation" in node:
+            x, y, z = node["translation"]
+            node["translation"] = [-x, y, -z]
+    j = json.dumps(g, ensure_ascii=False).encode()
+    j += b" " * (-len(j) % 4)
+    return struct.pack("<4sII", b"glTF", 2, 20 + len(j) + len(rest)) + struct.pack("<I4s", len(j), b"JSON") + j + rest
 
 
 def known(library: Path) -> list[dict]:

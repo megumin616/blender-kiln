@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   committed; they are lost. These were written from Map Studio's side of the contract and from those
   six results, and are not the same: fewer triangles (3 to 48 % on the six) and more seconds.
 - `/kiln order <id>` acts on the note of a piece that was sent back.
+- An order's FBX and the bounds in its manifest lie as the map and the order's colliders do. They
+  were half round the vertical axis from them; an FBX made by an earlier `order.py` has to be made
+  again. Exports outside orders are as they were.
 - `tools/test_order.py`, `tools/test_master.py`. `tools/game_textures.py` can be imported.
 
 ### Added — the game export says what Unity needs

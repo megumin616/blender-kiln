@@ -42,6 +42,13 @@ tool which Blender to take.
 | `<id>_log.md` | the asset's log (`log-format.md`), a section for each round |
 | `.work/` | only while a run works |
 
+**Axes.** The GLBs and the blend keep the draft's: its `(x, y, z)` is `(x, y, -z)` in the map and in
+Unity. The FBX and the bounds in its manifest are in Unity's axes, the same as `colliders`, so a
+piece goes to its position and yaw on the map as it is. For that `order.py` turns the model's top
+nodes half round for the FBX: every other game export puts a GLB's `(x, y, z)` at `(-x, y, z)`
+(`export-targets.md`). The turn is on the FBX's top node: an importer has to keep that node, as
+kiln's own for Unity does.
+
 A run makes everything in `.work/` and moves it into place once all of it is there and checked. A
 run that fails leaves the files as they were.
 
