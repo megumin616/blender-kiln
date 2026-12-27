@@ -253,7 +253,10 @@ relative to the file with `/`:
 
 - `bounds`: metres, **in Unity's axes**, from the vertices the faces use, a rig in its rest
   pose. Blender's `(x, y, z)` is Unity's `(-x, z, -y)`.
-- `triangles`: the model's, as exported. `animated`: it has a clip or a rig. `vertexColors`:
+- `triangles`: of all meshes in the FBX. When it holds sizes (`<Mesh>_LOD0`, `_LOD1`, ..: an order's,
+  `orders.md`), that is their sum, and `lods` has each: `[{"level": 0, "mesh": "SM_Chair_LOD0",
+  "triangles": 864}, ...]`. No such meshes, no `lods`.
+- `animated`: it has a clip or a rig. `vertexColors`:
   Unity's URP Lit does not show them.
 - `materials`: those the faces use, `name` as the FBX has it. It can differ from the GLB's:
   one called `Material` arrives as `Material.001`, the name being taken in Blender's start scene.

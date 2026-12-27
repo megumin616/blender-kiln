@@ -3,6 +3,7 @@
     blender -b --factory-startup --python-exit-code 1 --python tools/master.py -- make DRAFT.glb OUT \\
         --name station_bench --materials DIR [--tolerance 0.004] [--target N] [--keep-waves]
     ... -- export MODEL.blend OUT --name station_bench --draft DRAFT.glb     a blend a person changed
+    ... --whole                                     either of the two, when tools/sizes.py follows
     ... -- pictures BEFORE.glb AFTER.glb OUT --views views.json             the same cameras, twice
 
 tools/order.py runs these; the order itself is references/orders.md. `make` changes the draft in four
@@ -897,11 +898,21 @@ def join(f: np.ndarray, nor: np.ndarray, uv: np.ndarray) -> None:
 
 # ------------------------------------------------------------------ make
 
+def needs_main(parts: list[tuple[str, str]]) -> None:
+    """The smallest size is the `main` parts alone."""
+    if not any(level == "main" for _, level in parts):
+        raise ValueError(f"the model has no main part, so it would be gone from far away: "
+                         f"{', '.join(f'{n} is {l}' for n, l in parts[:4])}{', ...' if len(parts) > 4 else ''}. "
+                         "Make the part that carries its shape main (extras.level)")
+
+
 def make(o) -> dict:
     began = time.time()
     draft, out = Path(o.source), Path(o.out)
     out.mkdir(parents=True, exist_ok=True)
     d = Draft(draft)
+    if o.whole:
+        needs_main(d.parts)
     size = lambda p: (p.reshape(-1, 3).min(0), p.reshape(-1, 3).max(0))
     before_box = size(d.P)
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -959,8 +970,9 @@ def make(o) -> dict:
     # each piece on its own; the same shape twice is worked out once
     collapse, done, far = Collapse(), {}, 0.0
     parts: dict[int, list] = {}
+    whole, none = [], np.zeros(len(d.P), bool)              # each piece with its hidden triangles too, for sizes.py
     for p in pieces:
-        if gone[p].all():
+        if gone[p].all() and not o.whole:
             continue
         flat = d.P[p].reshape(-1, 3)
         lab_ = weld(flat)
@@ -977,6 +989,11 @@ def make(o) -> dict:
                 done[key] = w - at, g, x
             w, g, x = done[key]
             w = w + at
+        if o.whole:
+            nor, uv, mat = (d.N[p], d.U[p], d.M2[p]) if len(g) == len(f) else dress(d, p, none, w, g, o.tolerance)[1:]
+            whole.append(((v[f] if len(g) == len(f) else w[g]), nor, uv, mat, np.full(len(g), d.K[p[0]])))
+            if gone[p].all():
+                continue
         if len(g) == len(f):
             ok = ~gone[p]
             keep, nor, uv, mat = ok, d.N[p][ok].copy(), d.U[p][ok].copy(), d.M2[p][ok]
@@ -1030,6 +1047,9 @@ def make(o) -> dict:
         (out / "materials" / "new.json").parent.mkdir(exist_ok=True)
         (out / "materials" / "new.json").write_text(json.dumps(mats.new), encoding="utf-8")
     write_files(out, o.name)
+    if o.whole:
+        np.savez(out / "whole.npz", **{k: np.concatenate(x) for k, x in zip("PNUMK", zip(*whole))},
+                 names=np.array(["M_" + e["name"] for e in entries]), parts=np.array(d.parts))
     report["seconds"] = round(time.time() - began, 1)
     (out / "master.json").write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     return report
@@ -1132,6 +1152,8 @@ def export(o) -> dict:
         bpy.data.objects.remove(ob)
     write_files(out, o.name, blend=False)
     got = Draft(out / f"{o.name}_original.glb")
+    if o.whole:
+        needs_main(got.parts)
     size = max(0.02, float(np.ptp(d.P.reshape(-1, 3), axis=0).max()) / 60)
     a = farthest(samples(got.P, size, 8), d.P, tree_of(d.P), o.tolerance, stop=False)
     names = lambda x: sorted(x.g["materials"][i]["name"] for i in np.unique(x.M) if i >= 0)
@@ -1268,6 +1290,7 @@ def main() -> None:
         p.add_argument("--target", type=int, default=0, help="only reported: the tolerance decides")
         p.add_argument("--keep-waves", action="store_true")
         p.add_argument("--draft")
+        p.add_argument("--whole", action="store_true", help="the model gets more sizes: leave what tools/sizes.py starts from")
     p = sub.add_parser("pictures")
     p.add_argument("source")
     p.add_argument("after")

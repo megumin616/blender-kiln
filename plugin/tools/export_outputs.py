@@ -53,7 +53,7 @@ def blender_run(blender: str, script: str, *args: str) -> list[str]:
     r = subprocess.run([blender, "-b", "--factory-startup", "--python", str(HERE / script), "--", *args],
                        capture_output=True, encoding="utf-8", errors="replace", timeout=900)   # Blender's, also on Windows
     lines = [l for l in r.stdout.splitlines() if l.split(" ", 1)[0] in (
-        "DIMS", "BOUNDS", "STRAY", "TRIS", "MATERIALS", "FBX", "USDZ", "FAILED", "ARKIT", "ANIM", "TEX", "MAPS")]
+        "DIMS", "BOUNDS", "STRAY", "TRIS", "LODS", "MATERIALS", "FBX", "USDZ", "FAILED", "ARKIT", "ANIM", "TEX", "MAPS")]
     if r.returncode != 0 or any(l.startswith("FAILED") for l in lines):
         raise RuntimeError(next((l for l in lines if l.startswith("FAILED")), f"{script}: Blender exited {r.returncode}"))
     return lines
@@ -133,9 +133,9 @@ def unity_bounds(b: list[float]) -> dict:
     return {"min": r(-x1, z0, -y1), "max": r(-x0, z1, -y0)}
 
 
-def manifest(name: str, fbx: str, g: dict, bounds: list[float], tris: int, mats: list[dict], maps: dict) -> dict:
+def manifest(name: str, fbx: str, g: dict, bounds: list[float], tris: int, mats: list[dict], maps: dict, lods: list[dict] = ()) -> dict:
     """game/<name>_game.json: `mats` are the FBX's materials ({"index" in the GLB, "name"}),
-    `maps` their Unity texture files by that index."""
+    `maps` their Unity texture files by that index, `lods` its meshes <name>_LOD<n>, if it has some."""
     out = []
     for m in sorted((m for m in mats if m["index"] is not None), key=lambda m: (m["index"], m["name"])):
         src = g["materials"][m["index"]]
@@ -157,6 +157,7 @@ def manifest(name: str, fbx: str, g: dict, bounds: list[float], tris: int, mats:
             # A rig without a clip too: version 1 of the manifest promises neither.
             "animated": bool(g.get("animations") or g.get("skins")),
             "vertexColors": any("COLOR_0" in p["attributes"] for m in g.get("meshes", []) for p in m["primitives"]),
+            **({"lods": lods} if lods else {}),
             "materials": out}
 
 
@@ -181,7 +182,7 @@ def game(blender: str, d: Path, name: str, src: Path, tmp: Path, embed: bool = T
     lines = blender_run(blender, "glb_to_fbx.py", str(src), str(out), *([] if embed else ["--no-embed"]))
     if not any(l.startswith("FBX ") for l in lines):   # Blender exits 0 on a script that raises
         raise RuntimeError("glb_to_fbx.py stopped before the FBX was read back")
-    said = {k: json.loads(v) if k == "MATERIALS" else [float(x) for x in v.split()]
+    said = {k: json.loads(v) if k in ("MATERIALS", "LODS") else [float(x) for x in v.split()]
             for k, v in ((l.replace("BOUNDS ", "BOUNDS-").split(" ", 1)) for l in lines if not l.startswith(("DIMS", "FBX")))}
     g, f = said["BOUNDS-glb"], said["BOUNDS-fbx"]
     wrong = misplaced(g, f, said["STRAY"][0])
@@ -198,7 +199,7 @@ def game(blender: str, d: Path, name: str, src: Path, tmp: Path, embed: bool = T
     maps = json.loads(said_maps[5:])
     doc = glb_json(src)
     about = tmp / f"{name}_game.json"
-    about.write_text(json.dumps(manifest(name, out.name, doc, g, int(said["TRIS"][0]), said["MATERIALS"], maps),
+    about.write_text(json.dumps(manifest(name, out.name, doc, g, int(said["TRIS"][0]), said["MATERIALS"], maps, said.get("LODS", [])),
                                 indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     (d / "game").mkdir(exist_ok=True)
     final = d / "game" / out.name

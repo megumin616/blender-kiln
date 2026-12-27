@@ -22,7 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An order's FBX and the bounds in its manifest lie as the map and the order's colliders do. They
   were half round the vertical axis from them; an FBX made by an earlier `order.py` has to be made
   again. Exports outside orders are as they were.
-- `tools/test_order.py`, `tools/test_master.py`. `tools/game_textures.py` can be imported.
+- An order with `lods` (levels and limits of triangles, from the game's rules) gives LOD0, LOD1 and
+  LOD2 in one run: one FBX, each size counted in the manifest and in the order's result, with a
+  picture close by and one from where Unity changes (`tools/sizes.py`, `references/orders.md` § 7). A
+  limit that cannot be met is said with its numbers. Orders without `lods` are as before.
+- `tools/test_order.py`, `tools/test_master.py`, `tools/test_sizes.py`. `tools/game_textures.py` can be imported.
 
 ### Added — the game export says what Unity needs
 

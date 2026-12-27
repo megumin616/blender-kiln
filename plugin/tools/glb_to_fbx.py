@@ -15,6 +15,7 @@ from the vertices its faces use, in Blender's axes and metres, a rig in its rest
     BOUNDS fbx minx miny minz maxx maxy maxz
     STRAY d            the farthest a vertex of the GLB is from the FBX's nearest one
     TRIS n             the GLB's triangles, as exported
+    LODS [...]         JSON: {"level", "mesh", "triangles"} of each mesh <name>_LOD<n> in the FBX, only when it has some
     MATERIALS [...]    JSON: {"index": in the GLB, "name": in the FBX} for those the faces use
     FBX <path>
 
@@ -22,6 +23,7 @@ It measures; tools/export_outputs.py decides (each axis, both ends: a swapped or
 axis fails). Exits 1 with `FAILED <reason>` otherwise.
 """
 import json
+import re
 import struct
 import sys
 import tempfile
@@ -51,15 +53,15 @@ def indexed(src: str, out: str) -> None:
     Path(out).write_bytes(b"glTF" + struct.pack("<II", 2, 20 + len(j) + len(rest)) + struct.pack("<I", len(j)) + b"JSON" + j + rest)
 
 
-def measure() -> tuple[np.ndarray, int, dict[str, int | None]]:
-    """The scene's vertices that a face uses (world, metres), its triangles, and the materials
-    of its faces: name -> index in the GLB."""
+def measure() -> tuple[np.ndarray, dict[str, int], dict[str, int | None]]:
+    """The scene's vertices that a face uses (world, metres), the triangles of each object, and
+    the materials of its faces: name -> index in the GLB."""
     for o in bpy.context.scene.objects:
         if o.type == "ARMATURE":
             o.data.pose_position = "REST"   # a clip's pose is not the model's size
     bpy.context.view_layer.update()
     dg = bpy.context.evaluated_depsgraph_get()
-    points, tris, mats = [], 0, {}
+    points, tris, mats = [], {}, {}
     for o in bpy.context.scene.objects:
         if o.type != "MESH" or not o.visible_get():   # the importer's hidden bone shapes are not the model
             continue
@@ -74,7 +76,7 @@ def measure() -> tuple[np.ndarray, int, dict[str, int | None]]:
             me.polygons.foreach_get("material_index", slot)
             w = np.array(e.matrix_world, np.float64)
             points.append(co.reshape(-1, 3)[np.unique(used)].astype(np.float64) @ w[:3, :3].T + w[:3, 3])
-            tris += len(me.loops) - 2 * len(me.polygons)
+            tris[o.name] = len(me.loops) - 2 * len(me.polygons)
             for s in np.unique(slot):
                 m = o.material_slots[s].material if s < len(o.material_slots) else None
                 if m:
@@ -143,7 +145,7 @@ def main() -> None:
     # A clean file, not a clean scene: a material still there would rename the FBX's.
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.fbx(filepath=out)
-    fbx, _, _ = measure()
+    fbx, there, _ = measure()
     report("fbx", fbx)
     # Read in the file's bytes: Blender's importer shortens a long name.
     data = Path(out).read_bytes()
@@ -151,7 +153,10 @@ def main() -> None:
     if lost:
         raise ValueError(f"materials missing from the FBX: {', '.join(lost)}")
     print(f"STRAY {stray(glb, fbx):.6f}", flush=True)
-    print(f"TRIS {tris}", flush=True)
+    print(f"TRIS {sum(tris.values())}", flush=True)
+    lods = sorted((int(m[1]), n) for n in there if (m := re.search(r"_LOD(\d+)$", n)))
+    if lods:
+        print("LODS", json.dumps([{"level": i, "mesh": n, "triangles": there[n]} for i, n in lods]), flush=True)
     print("MATERIALS", json.dumps([{"index": i, "name": n} for n, i in mats.items()]), flush=True)
     print(f"FBX {out}", flush=True)
 

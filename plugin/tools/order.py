@@ -17,6 +17,10 @@ A blend that a person changed is not made again from the draft: an order that wa
 that waits for a look) is exported from it. Only a new order starts from the draft, and then that blend
 is kept as <id>_edited_<round>.blend.
 
+An order with `lods` gets its model in that many sizes, each within its limit of triangles
+(tools/sizes.py). A limit that cannot be met does not stop the run: the result, the log and the line
+printed say which one, and by how much.
+
 Prints one line. `FAILED <reason>` and exit 1 when it did not work.
 """
 from __future__ import annotations
@@ -41,7 +45,7 @@ from export_outputs import find_blender, glb_json                          # noq
 TOLERANCE = {"high": 0.002, "normal": 0.004, "light": 0.012}                # metres a surface may move
 STEPS = ("master", "files and pictures", "log")                             # Map Studio knows these names
 FOLDERS = ("web", "game", "review", "textures")                             # a run fills these; what else is in them stays
-OURS = re.compile(r"web/[^/]+_final\.glb|game/[^/]+_game\.(fbx|json)|game/Textures/.+|review/[^/]+_(before|after)\.jpg|textures/T_[^/]+")
+OURS = re.compile(r"web/[^/]+_final\.glb|game/[^/]+_game\.(fbx|json)|game/Textures/.+|review/([^/]+_(before|after)|lod\d(_far)?)\.jpg|textures/T_[^/]+")
 now = lambda: time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
@@ -145,6 +149,26 @@ class Order:
         self.o.setdefault("history", []).append({"at": now(), "what": what, "by": by, **more})
 
 
+def limits(o: dict) -> list[dict]:
+    """The sizes the order asks for, LOD0 first; none in an order that says nothing of them."""
+    want = o.get("lods")
+    if want is None:
+        return []
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    if not (isinstance(want, list) and all(isinstance(x, dict) and number(x.get("level")) and number(x.get("limit")) and x["limit"] >= 1
+                                           and number(x.get("screenHeight", 0)) and 0 <= x.get("screenHeight", 0) <= 1 for x in want)):
+        raise RuntimeError("the order's lods cannot be read: each needs a level and a limit, screenHeight is 0 to 1")
+    want = sorted(want, key=lambda x: x["level"])
+    levels = [x["level"] for x in want]
+    if levels not in ([], [0], [1], [0, 1], [1, 2], [0, 1, 2]):
+        raise RuntimeError(f"the order's lods must be levels 0, 1, 2, none twice or left out between: they are {', '.join(map(str, levels))}")
+    return want
+
+
+def over(lods: list[dict]) -> list[str]:
+    return [x["why"] for x in lods if not x["met"]]
+
+
 def edited(d: Path, name: str) -> bool:
     """The blend is not the one the last run wrote. An older master.json does not say: then it may be."""
     blend, last = d / f"{name}.blend", d / "master.json"
@@ -200,9 +224,11 @@ def run(order: Order, given: str | None) -> str:
         o.pop("byHand", None)
         o.pop("tries", None)
         o["state"], o["round"], o["result"] = "review", o.get("round", 0) + 1, made
-        order.note("made", "kiln")
+        lods = made.get("lods", [])
+        order.note("made", "kiln", **({"note": "; ".join(over(lods))} if over(lods) else {}))
         order.save()
-        return f"{name}: {made['before']} -> {made['triangles']} triangles, waits for a look"
+        count = " / ".join(str(x["triangles"]) for x in lods) or made["triangles"]
+        return f"{name}: {made['before']} -> {count} triangles, waits for a look" + "".join(f". LIMIT NOT MET: {w}" for w in over(lods))
     except Gone:
         raise RuntimeError("stopped: the order was taken back or sent again")
     except (Exception, KeyboardInterrupt) as e:
@@ -231,10 +257,13 @@ def make(order: Order, out: Path, given: str | None, by_hand: bool) -> dict:
     blender = find_blender(given)
     if not blender:
         raise RuntimeError("Blender not found (install it, or set $BLENDER)")
+    want = limits(o)
     was = sha1(blend) if blend.is_file() else ""
     out.mkdir(parents=True)
-    tool = [blender, "-b", "--factory-startup", "--python-exit-code", "1", "--python", HERE / "master.py", "--"]
-    with_ = ["--name", name, "--materials", library, "--tolerance", TOLERANCE.get(o.get("quality"), TOLERANCE["normal"])]
+    script = lambda f: [blender, "-b", "--factory-startup", "--python-exit-code", "1", "--python", HERE / f, "--"]
+    tool = script("master.py")
+    with_ = ["--name", name, "--materials", library, "--tolerance", TOLERANCE.get(o.get("quality"), TOLERANCE["normal"]),
+             *(["--whole"] if want else [])]
 
     if by_hand:
         master = call([*tool, "export", blend, out, *with_, "--draft", draft], "RESULT ", "master.py")
@@ -242,10 +271,16 @@ def make(order: Order, out: Path, given: str | None, by_hand: bool) -> dict:
         master = call([*tool, "make", draft, out, *with_, "--target", o.get("target") or 0,
                        *(["--keep-waves"] if o.get("keepWaves") else [])], "RESULT ", "master.py")
 
+    lods, whole = [], out / f"{name}_original.glb"
+    master_glb = seen = whole.read_bytes()
+    if want:
+        order.mine()
+        (out / "lods.json").write_text(json.dumps(want), encoding="utf-8")
+        lods = call([*script("sizes.py"), out, "--name", name, "--materials", library, "--lods", out / "lods.json"], "RESULT ", "sizes.py")["lods"]
+        seen = (out / f"{name}_sizes.glb").read_bytes()     # the web GLB, the blend and the pictures keep LOD0 only
+
     order.step(2)
-    whole = out / f"{name}_original.glb"
-    master_glb = whole.read_bytes()
-    whole.write_bytes(turned(master_glb))                   # for Unity only: the GLBs, the blend and the pictures keep the draft's axes
+    whole.write_bytes(turned(seen))                   # for Unity only: the GLBs, the blend and the pictures keep the draft's axes
     try:
         said = call([sys.executable, HERE / "export_outputs.py", out, "game", "--no-embed", "--blender", blender], '{"ok"', "export_outputs.py")
     finally:
@@ -269,13 +304,24 @@ def make(order: Order, out: Path, given: str | None, by_hand: bool) -> dict:
     order.step(3)
     count = sum(g["accessors"][q.get("indices", q["attributes"]["POSITION"])]["count"] // 3 for g in [glb_json(light)]
                 for n in g["nodes"] if "mesh" in n for q in g["meshes"][n["mesh"]]["primitives"])
-    if not count == master["after"] == unity["triangles"]:
-        raise RuntimeError(f"the files do not agree: {count} triangles in the GLB, {unity['triangles']} for Unity, {master['after']} made")
-    lost = [f for p in pictures for f in (p["before"], p["after"]) if not (out / f).is_file()]
+    there = [(x["level"], x["mesh"], x["triangles"]) for x in unity.get("lods", [])]
+    fine = there[0][2] if want and there else unity["triangles"]
+    if not count == master["after"] == fine:
+        raise RuntimeError(f"the files do not agree: {count} triangles in the GLB, {fine} for Unity, {master['after']} made")
+    if want:
+        if [x["level"] for x in lods] != sorted({0, *(x["level"] for x in want)}) or there != [(x["level"], x["mesh"], x["triangles"]) for x in lods]:
+            raise RuntimeError(f"the FBX does not hold the sizes that were made: {', '.join(f'{m} {n}' for _, m, n in there) or 'none'}")
+        counts = [n for *_, n in there]
+        if min(counts) < 1 or counts != sorted(counts, reverse=True):
+            raise RuntimeError(f"a size is empty or heavier than the one before: {' / '.join(map(str, counts))} triangles")
+    lost = [f for f in [f for p in pictures for f in (p["before"], p["after"])] + [f for x in lods for f in (x["picture"], x["far"]["picture"])]
+            if not (out / f).is_file()]
     if lost:
         raise RuntimeError(f"no picture {lost[0]}")
     aside = f"{name}_edited_{o.get('round', 0)}.blend" if was and not by_hand and edited(d, name) else ""
     master["blend"] = was if by_hand else sha1(out / f"{name}.blend")
+    if want:
+        master["lods"] = lods
     master["seconds"] = round(time.time() - began, 1)
     (out / "master.json").write_text(json.dumps(master, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     write_log(order, out, master, unity, by_hand, aside)
@@ -295,7 +341,7 @@ def make(order: Order, out: Path, given: str | None, by_hand: bool) -> dict:
             "textures": sum(f.is_file() for f in (d / "game" / "Textures").glob("*")),
             "moved": master["farthest"], "byHand": by_hand,
             "waves": [{"part": p["part"], "length": p["waves"][0], "height": p["waves"][1]} for p in master["parts"] if p.get("waves")],
-            "pictures": pictures}
+            "pictures": pictures, **({"lods": lods} if want else {})}
 
 
 def turned(glb: bytes) -> bytes:
@@ -410,6 +456,9 @@ def write_log(order: Order, out: Path, master: dict, unity: dict, by_hand: bool,
         how += [f"{p['part']}: {p['note']}" for p in master["parts"] if p.get("note")]
         if o.get("target") and master["after"] > o["target"]:
             how.append(f"{o['target']} triangles were asked for; fewer than {master['after']} would move a surface further than allowed")
+    for x in master.get("lods", []):
+        how.append(f"LOD{x['level']}: {x['triangles']} triangles (limit {x['limit'] or 'none'}), {x['mesh']}, outline within {x['moved'] * 1000:.0f} mm")
+    how += [f"LIMIT NOT MET: {w}" for w in over(master.get("lods", []))]
     if aside:
         how.append(f"the blend changed by hand is kept as {aside}; this round starts from the draft again")
     lines = [f"## Pipeline, round {o.get('round', 0) + 1} ({time.strftime('%Y-%m-%d')})", *(f"- {h}" for h in how), "",
@@ -429,10 +478,10 @@ def passed(order: Order) -> str:
             raise RuntimeError(f"{r[k]} is missing; run the order again")
     if sha1(order.dir / r["light"]) != r["sha1"]:
         raise RuntimeError(f"{r['light']} is not the one that was made; run the order again")
-    o["state"] = "passed"
-    order.note("passed", "user")
+    o["state"], why = "passed", over(r.get("lods", []))
+    order.note("passed", "user", **({"note": "; ".join(why)} if why else {}))
     order.save()
-    return f"{order.id}: passed"
+    return f"{order.id}: passed" + "".join(f". LIMIT NOT MET: {w}" for w in why)
 
 
 def back(order: Order, note: str) -> str:

@@ -730,6 +730,7 @@ interactive run of the skill: treat them as reference output and a conventions c
 | `plugin/tools/flatten.py` | Makes a model's nearly flat faces exactly flat and lays it on the bed — curves, bevels and slopes untouched, the input never overwritten | ~290 |
 | `plugin/tools/order.py` | Runs an order from Map Studio: the master, the Unity files, pictures from before and after; `pass` and `back` | ~440 |
 | `plugin/tools/master.py` | A map piece's draft to its optimized master, in Blender: hidden triangles, a measured reduction, fine waves to a normal map, shared materials | ~1290 |
+| `plugin/tools/sizes.py` | An order's LOD0, LOD1 and LOD2 from its master, in Blender: each within its limit of triangles, a measured distance, a picture of each | ~690 |
 | `plugin/tools/fit_coupon.py` | Writes the test print for a peg in a hole, diamond on its side or round standing up: one hole per clearance, one with a lead-in chamfer, the peg printed the way the model's is | ~235 |
 | `plugin/tools/review_sheet.py` | The review sheet of a round: six views and a close-up, in colour and in clay; a rigged model at rest, framed on its vertices | ~225 |
 | `plugin/tools/review_renders.py` | The review renders without a connected Blender: matcap and colour (textures or vertex colours), opposite three-quarters, top and under, framed on the vertices; close-ups along the surface's normal, at the check's thin spots or where asked | ~285 |

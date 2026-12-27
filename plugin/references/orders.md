@@ -11,6 +11,7 @@
 - § 4 What the master may change
 - § 5 The shared materials
 - § 6 `/kiln order <id>`: acting on a note
+- § 7 Three sizes: LOD0, LOD1, LOD2
 
 ## 1. The commands
 
@@ -35,6 +36,7 @@ tool which Blender to take.
 | `web/<id>_final.glb` | the light model, WebP textures |
 | `game/<id>_game.fbx`, `game/Textures/`, `game/<id>_game.json` | for Unity: the manifest of `export-targets.md`, with `colliders` as ordered and `"shared": true` on each material of the library |
 | `review/<view>_before.jpg`, `_after.jpg` | the same camera twice |
+| `review/lod<N>.jpg`, `lod<N>_far.jpg` | each size, close and as small as Unity shows it (§ 7) |
 | `<id>.blend` | the master, to change by hand |
 | `<id>_edited_<round>.blend` | a changed one that a new order replaced |
 | `master.json` | what was measured: triangles, tolerance, farthest move, materials, per part |
@@ -88,6 +90,7 @@ on it stays as Map Studio wrote it, and the run stops.
 - `quality`: how far a surface may move. `high` 2 mm, `normal` 4 mm, `light` 12 mm.
 - `target`: a number of triangles, only reported. The tolerance decides.
 - `keepWaves`: corrugated sheets stay geometry (§ 4).
+- `lods`: the sizes the game wants and the limit of each (§ 7). Without it: one mesh, as before.
 - `views`: cameras in the GLB's axes, `fov` in degrees across the picture's height. Kiln adds its own:
   the whole model, from behind, and its three parts with the most triangles.
 - `result.pictures[]`: `at`, `target` in Blender's axes, `fov` in radians across the width, and
@@ -122,3 +125,65 @@ use it under `M_<name>` in Unity, which makes one material for all of them.
    exported as it stands, not made from the draft again; `byHand` says so, and `moved` is how far it
    is from the draft now.
 4. Compare the new pictures with the note, then tell the user it waits for their look.
+
+## 7. Three sizes: LOD0, LOD1, LOD2
+
+Map Studio takes the limits from the game's rules and writes them in the order. Kiln has no numbers
+of its own:
+
+```json
+"lods": [
+ { "level": 0, "limit": 2500, "screenHeight": 0.3 },
+ { "level": 1, "limit": 900, "screenHeight": 0.1 },
+ { "level": 2, "limit": 200, "screenHeight": 0.01 }
+]
+```
+
+- `level`: 0, 1, 2, none left out between. The game wants no LOD2 of a model: no entry for it. LOD0
+  is always made.
+- `limit`: triangles, at least 1.
+- `screenHeight`: Unity shows the size until the model is lower than this share of the screen height.
+  The last one is where the model is hidden, 0 = never. Optional.
+
+**How they are made** (`tools/sizes.py`, after the master):
+
+- **LOD0** is the master (§ 4), triangle for triangle. Only `quality` decides how light it gets.
+- **LOD1** is its parts of level `main` and `part`; **LOD2** those of `main` alone. A model without a
+  `main` part would be gone from far away: when an LOD2 is ordered, the run fails and names the
+  parts and their levels.
+- Then the triangles go down until the limit is met: each loose piece is collapsed, or becomes its
+  hull or a closed box, or goes when it is small; pieces that lie together may become one box. One
+  distance, the smallest that meets the limit, holds for the whole model. No card with a picture.
+- No surface moves more than 8 pixels of a 1080 screen, at the height where Unity first shows the
+  size. A limit that asks for more is **not met**: the size keeps its shape and says so.
+- A size never has 0 triangles or more than the one before, or the run fails.
+- After a round by hand LOD0 is the blend as it stands, and LOD1 and LOD2 are made from it.
+
+**Where they are.** The FBX holds `SM_<Name>_LOD0`, `_LOD1`, `_LOD2`, with the same materials, inside
+the same bounds. `game/<id>_game.json` has `lods` (`export-targets.md`). The web GLB, the blend and
+`result.triangles` are LOD0 only.
+
+**What came of it**: `result.lods`, one entry for each size, from LOD0 on (example, not measured):
+
+```json
+{
+ "level": 1, "mesh": "SM_StationBench_LOD1", "limit": 900, "triangles": 1130, "moved": 0.0068,
+ "met": false, "why": "LOD1 has 1130 triangles, 230 over the limit of 900: ...",
+ "picture": "review/lod1.jpg",
+ "far": { "picture": "review/lod1_far.jpg", "screenHeight": 0.3, "distance": 5.2 }
+}
+```
+
+| Field | What |
+|---|---|
+| `mesh` | its name in the FBX |
+| `limit` | as ordered; `null` for an LOD0 the order gives no limit |
+| `triangles` | counted in the FBX, read back |
+| `moved` | metres, how far its outline is from LOD0's at most |
+| `met`, `why` | within the limit; `why` only when it is not, a sentence with the numbers |
+| `picture` | one camera for all sizes, the model as large in each |
+| `far` | the picture at the place where Unity changes: the model at `screenHeight` of the picture's height, `distance` metres away with a 60° camera and LOD bias 1. LOD0 and LOD1 are shown at the change between them, LOD2 where it takes over from LOD1. Look at it at full size: shrunk, it hides what the player would see |
+
+A limit that is not met does not fail the order: it goes to `review`, with `why` also as the `note` of
+`made` in `history`, in the log and in the last line of the run (`LIMIT NOT MET`). Map Studio's
+gate stops the model. What helps: a lighter `quality` for LOD0, a simpler draft, or a part's `level`.
