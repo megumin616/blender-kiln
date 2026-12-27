@@ -206,10 +206,17 @@ def main() -> int:
         cut.write_bytes(draft.read_bytes()[:len(draft.read_bytes()) // 2])
         (t / "text_draft.glb").write_text("not a model")
         write_glb(empty, [], [])
+        # a dark sheet under two plates with 5 mm between them, and one under a plate without a gap; and a sheet that looks down
+        write_glb(t / "groove_draft.glb", [("sheet", "main", box((0, -0.1, 0), (3, 0, 2)), 0), ("shut", "main", box((5, -0.1, 0), (8, 0, 2)), 0),
+                                           ("plates", "main", box((0, 0, 0), (1.234, 0.05, 2)) + box((1.239, 0, 0), (3, 0.05, 2)) + box((5, 0, 0), (8, 0.05, 2)), 1)],
+                  [{"name": "a", "doubleSided": True}, {"name": "b"}])
+        write_glb(t / "below_draft.glb", [("sheet", "main", quad((0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)), 0)],
+                  [{"name": "a", "doubleSided": True, "pbrMetallicRoughness": {"baseColorFactor": [0.02, 0.02, 0.02, 1], "metallicFactor": 0}}])
         write_glb(moving, [("a", "main", box((0, 0, 0), (1, 1, 1)), 0)], [{"name": "a"}], animations=[{"channels": [], "samplers": []}])
         run = lambda f, out, lib, *more: pool.submit(master, "make", f, t / out, "--name", "shed", "--materials", lib, *more)
         jobs = {"made": run(draft, "made", none), "kept": run(draft, "kept", library, "--keep-waves", "--tolerance", 0.002, "--target", 5),
-                **{k: run(t / f"{k}_draft.glb", k, none) for k in ("cut", "text", "empty", "moving")}}
+                **{k: run(t / f"{k}_draft.glb", k, none) for k in ("cut", "text", "empty", "moving", "groove")},
+                "below": pool.submit(master, "pictures", t / "below_draft.glb", t / "below_draft.glb", t / "below")}
 
         print("the master of a draft whose answer is known")
         code, m = jobs["made"].result()
@@ -262,6 +269,15 @@ def main() -> int:
             code, said = jobs[k].result()
             check(code == 1 and isinstance(said, str) and said.startswith("FAILED ") and why in said and "Traceback" not in said, f"{k}: {str(said)[:90]}", said)
             check(not (t / k / "master.json").exists(), f"{k}: no result", list((t / k).glob("*")))
+
+        print("a groove, and a face seen from behind")
+        code, m = jobs["groove"].result()
+        parts = read(t / "groove" / "web" / "shed_final.glb")[1] if code == 0 else {}
+        up = lambda k: [q for q in (parts[k][i:i + 3] for i in range(0, len(parts.get(k, ())), 3)) if all(abs(p[1]) < 1e-4 for p in q)]
+        check(any(min(p[0] for p in q) < 1.234 and max(p[0] for p in q) > 1.239 for q in up("sheet")), "what lies under a groove of 5 mm is kept", (m, up("sheet")))
+        check(code == 0 and not up("shut"), "what lies under a plate without one is not", up("shut"))
+        code, m = jobs["below"].result()
+        check(code == 0 and all(x["changed"] > 1 for x in m["pictures"][:1]), "the picture after shows no back face, as Unity does", m)
 
         print("a blend a person changed")
         edit = "import bpy; o=[x for x in bpy.data.objects if x.get('part')=='post'][0]; o.location.x += 0.1; bpy.ops.wm.save_mainfile()"

@@ -165,8 +165,13 @@ def limits(o: dict) -> list[dict]:
     return want
 
 
-def over(lods: list[dict]) -> list[str]:
-    return [x["why"] for x in lods if not x["met"]]
+def wrong(lods: list[dict]) -> list[str]:
+    """What sizes.py has to say against each size: over its limit, or a shape that is inside out."""
+    return [x["why"] for x in lods if x.get("why")]
+
+
+def told(lods: list[dict]) -> list[str]:
+    return [("INSIDE OUT: " if x["met"] else "LIMIT NOT MET: ") + x["why"] for x in lods if x.get("why")]
 
 
 def edited(d: Path, name: str) -> bool:
@@ -225,10 +230,10 @@ def run(order: Order, given: str | None) -> str:
         o.pop("tries", None)
         o["state"], o["round"], o["result"] = "review", o.get("round", 0) + 1, made
         lods = made.get("lods", [])
-        order.note("made", "kiln", **({"note": "; ".join(over(lods))} if over(lods) else {}))
+        order.note("made", "kiln", **({"note": "; ".join(wrong(lods))} if wrong(lods) else {}))
         order.save()
         count = " / ".join(str(x["triangles"]) for x in lods) or made["triangles"]
-        return f"{name}: {made['before']} -> {count} triangles, waits for a look" + "".join(f". LIMIT NOT MET: {w}" for w in over(lods))
+        return f"{name}: {made['before']} -> {count} triangles, waits for a look" + "".join(f". {w}" for w in told(lods))
     except Gone:
         raise RuntimeError("stopped: the order was taken back or sent again")
     except (Exception, KeyboardInterrupt) as e:
@@ -458,7 +463,7 @@ def write_log(order: Order, out: Path, master: dict, unity: dict, by_hand: bool,
             how.append(f"{o['target']} triangles were asked for; fewer than {master['after']} would move a surface further than allowed")
     for x in master.get("lods", []):
         how.append(f"LOD{x['level']}: {x['triangles']} triangles (limit {x['limit'] or 'none'}), {x['mesh']}, outline within {x['moved'] * 1000:.0f} mm")
-    how += [f"LIMIT NOT MET: {w}" for w in over(master.get("lods", []))]
+    how += told(master.get("lods", []))
     if aside:
         how.append(f"the blend changed by hand is kept as {aside}; this round starts from the draft again")
     lines = [f"## Pipeline, round {o.get('round', 0) + 1} ({time.strftime('%Y-%m-%d')})", *(f"- {h}" for h in how), "",
@@ -478,10 +483,10 @@ def passed(order: Order) -> str:
             raise RuntimeError(f"{r[k]} is missing; run the order again")
     if sha1(order.dir / r["light"]) != r["sha1"]:
         raise RuntimeError(f"{r['light']} is not the one that was made; run the order again")
-    o["state"], why = "passed", over(r.get("lods", []))
+    o["state"], why = "passed", wrong(r.get("lods", []))
     order.note("passed", "user", **({"note": "; ".join(why)} if why else {}))
     order.save()
-    return f"{order.id}: passed" + "".join(f". LIMIT NOT MET: {w}" for w in why)
+    return f"{order.id}: passed" + "".join(f". {w}" for w in told(r.get("lods", [])))
 
 
 def back(order: Order, note: str) -> str:

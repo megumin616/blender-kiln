@@ -15,6 +15,10 @@ tools/order.py runs this when an order brings `lods`: [{"level": 0, "limit": 250
 - One distance then holds for the whole model: the smallest one that meets the limit.
 - That distance may not be more than MOST pixels where Unity first shows the size. When the limit asks for
   more, the size keeps its shape, stays over its limit, and says so.
+- LOD1 is also seen by one who stands on the model (`nearness`): it stays within CLOSE where its limit
+  allows it, what is walked on first. Only when LOOSE is not enough is it made as if from afar.
+- A size still over its limit becomes one box, when all of it looks like one (`whole_box`).
+- Closed shapes that look inward are counted (`inside_out`): Unity draws no back faces, nor do the pictures.
 
 Writes OUT/<name>_sizes.glb (meshes SM_<Name>_LOD0.. with the master's own materials) for the game export,
 OUT/review/lod<N>.jpg (one camera for all) and lod<N>_far.jpg (as large as Unity shows it); prints one JSON
@@ -23,6 +27,7 @@ line, or `FAILED <reason>`, exit 1.
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import math
 import struct
@@ -45,6 +50,11 @@ KEPT = (("main", "part", "detail"), ("main", "part"), ("main",))            # th
 SCREEN = 1080              # the picture height the pixels below are of
 FREE, MOST = 0.5, 8        # pixels a surface may move: always, and at most to meet a limit
 SHOWN = (0.3, 0.1)         # Unity goes to the next size below this share of the screen height, when the order does not say
+CLOSE, LOOSE = 0.003, 0.15     # metres LOD1 may be off, always and at most to meet its limit: on Low the player stands on it.
+                           # When that is not enough, FREE and MOST hold for it too
+NEAR = {"walked": 4, "eye": 2}      # there a distance counts as so many times as large
+FULL = 0.98                # of what one box around the whole hides must be hidden by the model too
+LEVEL = 0.001              # metres the top of a thing to walk on may go up or down
 PATCH = 3                  # a colour that goes counts as its patch's half width over this
 FEWEST = 8                 # triangles of a collapsed closed piece: below that a box is the better shape
 
@@ -66,8 +76,17 @@ class Body:
         return Body(*(a[keep] for a in (self.P, self.N, self.U, self.M, self.K)), self.parts, self.names)
 
 
-def groups(d: Body) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """(triangles, vertices, faces) of every loose piece, per part and material."""
+def apart(f: np.ndarray) -> np.ndarray:
+    """The shape of each triangle: like `loose`, but two that only touch at a corner or along an edge are two."""
+    a, b = f.ravel(), np.roll(f, -1, axis=1).ravel()
+    edge, uses = np.unique(np.minimum(a, b) * (f.max() + 1) + np.maximum(a, b), return_inverse=True, return_counts=True)[1:]
+    edge = edge.ravel()
+    return loose(np.where(uses[edge] == 2, edge, len(uses) + np.arange(len(edge))).reshape(-1, 3))
+
+
+def groups(d: Body, close: bool = False) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """(triangles, vertices, faces) of every loose piece, per part and material. `close`: solids that touch are
+    pieces of their own, so that each keeps its shape."""
     out = []
     for k, m in np.unique(np.stack([d.K, d.M], 1), axis=0).tolist():
         ids = np.flatnonzero((d.K == k) & (d.M == m) & (d.area > 1e-12))
@@ -79,6 +98,10 @@ def groups(d: Body) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
         if not len(ids):
             continue
         piece = loose(f)
+        for j in range(piece.max() + 1 if close else 0):
+            i = np.flatnonzero(piece == j)
+            if (k := apart(f[i])).any() and all(solid(d.P[ids[i[k == x]]], f[i[k == x]]) for x in range(k.max() + 1)):
+                piece[i] = np.where(k > 0, piece.max() + k, j)
         for j in range(piece.max() + 1):
             i, g = ids[piece == j], f[piece == j]
             used, g = np.unique(g, return_inverse=True)
@@ -132,7 +155,7 @@ def hull(v: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
     return w, f if full > 0 else f[:, ::-1]
 
 
-QUADS = np.array([[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]])
+QUADS = np.array([[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]])      # seen from outside, against the clock
 BOX = np.concatenate([QUADS[:, [0, 1, 2]], QUADS[:, [0, 2, 3]]], 1).reshape(-1, 3)      # two triangles after each other are a side
 
 
@@ -165,11 +188,48 @@ def corners(lo, hi, r, at) -> np.ndarray:
     return c @ r + at
 
 
+def crisp(v: np.ndarray, n: np.ndarray, area: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
+    """For a solid that is as full as its hull: what fewer and fewer of its sides enclose, the one whose place sticks
+    out least without it going first. So a broken edge goes and every other side stays where it is, which collapsing
+    does not promise."""
+    side, of = np.unique(np.round(np.column_stack([n, (n * v[:, 0]).sum(1)]), 3), axis=0, return_inverse=True)
+    side = side[np.argsort(-np.bincount(of.ravel(), area), kind="stable")[:16]]
+    p = v.reshape(-1, 3)
+    mid, far = (p.min(0) + p.max(0)) / 2, 2 * float(np.linalg.norm(np.ptp(p, axis=0)))
+    way = np.concatenate([np.eye(3), -np.eye(3)])
+    side = np.concatenate([side, np.column_stack([way, way @ mid + far])])      # these six: a side too few would leave it open
+    here = np.ones(len(side), bool)
+    three = np.array(list(itertools.combinations(range(len(side)), 3)))
+    m = side[three][:, :, :3]
+    ok = np.abs(np.linalg.det(m)) > 1e-3
+    three = three[ok]
+    p = np.linalg.solve(m[ok], side[three][:, :, 3:])[..., 0]          # where three sides meet
+    out = p @ side[:, :3].T - side[:, 3]                    # how far that is past each side
+    past, of = out > 1e-4, np.zeros(out.shape, bool)
+    of[np.arange(len(p))[:, None], three] = True
+    got = []
+    while here.sum() > 4 + 6:
+        gone = (past & here).sum(1)
+        open_ = (of & ~here).any(1)
+        cost = [max(out[(gone == 1) & past[:, k] & ~open_, k], default=0) for k in range(len(side) - 6) if here[k]]
+        k = np.flatnonzero(here)[int(np.argmin(cost))]
+        if min(cost) > far / 4:
+            break
+        here[k] = False
+        w = p[~(past & here).any(1) & (of <= here).all(1)]
+        if len(w) < 4 or np.abs(w - mid).max() > far * 0.9:
+            break
+        if h := hull(np.unique(np.round(w, 5), axis=0)):
+            got.append(flat_faces(*h))
+    return got
+
+
 class Piece:
     """A loose piece and the ways to draw it: `ways` is [(triangles, how far the surface moves, vertices, faces, is a box)],
     each one lighter and further off than the one before."""
 
-    def __init__(self, d: Body, ids: np.ndarray, v: np.ndarray, f: np.ndarray, collapse: Collapse, fixed: bool, most: float, done: dict):
+    def __init__(self, d: Body, ids: np.ndarray, v: np.ndarray, f: np.ndarray, collapse: Collapse, fixed: bool, most: float, done: dict,
+                 near: float = 0):
         self.ids, self.p = ids, d.P[ids]
         self.lo, self.hi = v.min(0), v.max(0)
         self.size = float(np.linalg.norm(self.hi - self.lo))
@@ -178,7 +238,9 @@ class Piece:
         self.v = v
         self.half = float(np.sort(box(v, d.area[ids], d.F[ids])[2])[1]) / 2 / PATCH
         self.gone = math.inf                                # how far the surface moves when the piece is left out
-        key = (np.round((v - self.lo) * 1e4).astype(int).tobytes(), f.tobytes(), fixed)
+        self.near, self.close = near or 1, near > 0         # `near`: 0 for a size that is only seen from afar
+        self.tops = tops(d, ids) if near == NEAR["walked"] else np.zeros((0, 3))
+        key = (np.round((v - self.lo) * 1e4).astype(int).tobytes(), f.tobytes(), fixed, self.close, len(self.tops))
         if key not in done:                                 # the same shape twice is worked out once
             done[key] = [(n, x, w - self.lo, g, b) for n, x, w, g, b in self.work(d, v, f, collapse, fixed, most)]
         self.ways = [(n, x, w + self.lo, g, b) for n, x, w, g, b in done[key]]
@@ -192,6 +254,8 @@ class Piece:
         was = wide(self.p)
 
         def moved(w, g) -> float:
+            if not level(self.tops, w[g]):
+                return math.inf
             x = away(self.points, tree(w[g]), most)
             return x if x == math.inf else max(x, away(net(w[g], longest, 6), ref, most))
 
@@ -205,6 +269,8 @@ class Piece:
                 shapes.append(((c - mid) @ r.T * thin) @ r + mid)
         if len(f) > 12 or not shut:
             got += [(12, moved(w, BOX), w, BOX, True) for w in shapes if len(f) > 2]
+        if self.close and shut and len(f) > 12 and not fixed and round_ and volume(round_[0][round_[1]]) < 1.02 * full:
+            got += [(len(g), moved(w, g), w, g, False) for w, g in crisp(self.p, d.F[self.ids], d.area[self.ids]) if len(g) < len(f)]
         if len(f) > 12 and not fixed:
             starts = [(v, f), flat_faces(v, f)]
             if round_ and shut and volume(round_[0][round_[1]]) < 1.6 * full:
@@ -238,6 +304,49 @@ class Piece:
         return None if self.gone <= t else [w for w in self.ways if w[1] <= t][-1]
 
 
+def tops(d: Body, ids: np.ndarray) -> np.ndarray:
+    """Points on the level faces of a piece."""
+    ids = ids[(d.F[ids][:, 2] > 0.999)]
+    return samples(d.P[ids], 0.25, 4) if len(ids) else np.zeros((0, 3))
+
+
+def level(points: np.ndarray, p: np.ndarray) -> bool:
+    """True when the triangles are as high as the points where they lie under or over them."""
+    if not len(points):
+        return True
+    down, off, over = tree(p).ray_cast, [], 0.5
+    for x, y, z in points.tolist():
+        hit = down((x, y, z + over), (0, 0, -1))
+        if hit[2] is not None:
+            off.append(abs(hit[3] - over))
+    return bool(off) and max(off) <= LEVEL
+
+
+def nearness(d: Body, pieces: list) -> list[float]:
+    """How much closer than the size's own distance each piece is seen, by one who stands on the model: what they
+    walk on (level, wide enough, room for a head above it), then what is beside it up to over their eyes."""
+    cast, walked = tree(d.P).ray_cast, []
+    for ids, _, _ in pieces:
+        up = ids[d.F[ids][:, 2] > 0.999]
+        if d.area[up].sum() < 0.1:
+            continue
+        p = d.P[up].reshape(-1, 3)
+        if np.linalg.svd(p[:, :2] - p[:, :2].mean(0), compute_uv=False)[1] / math.sqrt(len(p)) < 0.03:
+            continue                                        # a rim, not a floor
+        at = [cells(3) @ d.P[t] + (0, 0, 0.01) for t in up[np.argsort(-d.area[up])[:12]]]
+        free = [cast(q, (0, 0, 1), 1.8)[2] is None for q in np.concatenate(at).tolist()]
+        if np.mean(free) > 0.3:
+            walked.append((ids[0], p.min(0), p.max(0)))
+    on = {i for i, *_ in walked}
+    lo, hi = (np.array([w[k] for w in walked]).reshape(-1, 3) for k in (1, 2))
+    out = []
+    for ids, v, _ in pieces:
+        beside = (v.min(0)[:2] < hi[:, :2] + 5).all(1) & (v.max(0)[:2] > lo[:, :2] - 5).all(1)
+        eye = beside & (v.max(0)[2] > hi[:, 2] + 0.1) & (v.min(0)[2] < hi[:, 2] + 2.5)
+        out.append(NEAR["walked"] if ids[0] in on else NEAR["eye"] if eye.any() else 1)
+    return out
+
+
 class Block:
     """Pieces as one box."""
 
@@ -253,6 +362,9 @@ class Block:
         q = self.box[BOX]
         self.moved = away(self.points, tree(q), most)
         self.leaves = [x for u in under for x in u.leaves]
+        self.near = max(u.near for u in under)
+        if self.moved < math.inf and not all(level(x.tops, q) for x in self.leaves):
+            self.moved = math.inf
         if self.moved < math.inf:
             self.moved = max(self.moved, away(net(q, self.size, 8), tree(p), most))
         if self.moved < math.inf and len({x.m for x in self.leaves}) > 1:
@@ -263,15 +375,20 @@ class Block:
                 self.moved = max(self.moved, x.half * d.other(x.m, int(mat[2 * side])))
 
 
-def shape(node, t: float) -> list:
+def within(node, t: float, free: float, most: float) -> float:
+    """What the distance is for this one, which may be seen from closer by."""
+    return min(max(t / node.near, free), most)
+
+
+def shape(node, t: float, free: float, most: float) -> list:
     """The lightest set of [(triangles, moved, vertices, faces, is a box, source triangles)] within the distance."""
     if isinstance(node, Piece):
-        w = node.at(t)
+        w = node.at(within(node, t, free, most))
         return [(*w, node.ids)] if w else []
-    apart = [s for u in node.under for s in shape(u, t)]
-    if node.moved <= t and sum(s[0] for s in apart) >= 12:
+    alone = [s for u in node.under for s in shape(u, t, free, most)]
+    if node.moved <= within(node, t, free, most) and sum(s[0] for s in alone) >= 12:
         return [(12, node.moved, node.box, BOX, True, node.ids)]
-    return apart
+    return alone
 
 
 def left_out(d: Body, pieces: list[Piece], most: float) -> None:
@@ -314,38 +431,64 @@ def blocks(d: Body, pieces: list, most: float) -> list:
     return nodes
 
 
-def lighter(d: Body, limit: int, free: float, most: float) -> tuple[list, float]:
-    """The shapes of a size, and how far its surface moved."""
+def whole_box(d: Body, most: float) -> list | None:
+    """One closed box as large as all of it, where that is what it looks like: from each of three sides nothing is
+    seen past it, and it is nowhere further off than allowed. A colour or a groove may go."""
+    p, some = d.P[d.area > 1e-12], np.flatnonzero(d.area > 1e-12)
+    lo, hi = p.reshape(-1, 3).min(0), p.reshape(-1, 3).max(0)
+    size, t = hi - lo, tree(p)
+    if size.min() < 1e-3:
+        return None
+    n = 40
+    at = (np.stack(np.meshgrid(range(n), range(n)), -1).reshape(-1, 2) + 0.5) / n
+    for k in range(3):
+        a, b = [i for i in range(3) if i != k]
+        q = np.empty((n * n, 3))
+        q[:, a], q[:, b], q[:, k] = lo[a] + at[:, 0] * size[a], lo[b] + at[:, 1] * size[b], lo[k] - 0.1
+        way = np.eye(3)[k].tolist()
+        if np.mean([t.ray_cast(x, way)[2] is None for x in q.tolist()]) > 1 - FULL:
+            return None
+    c = corners(lo, hi, np.eye(3), 0)
+    q = c[BOX]
+    moved = max(away(net(p, float(np.linalg.norm(size))), tree(q), most), away(net(q, float(np.linalg.norm(size)), 8), t, most))
+    return None if moved == math.inf else [(12, moved, c, BOX, True, some)]
+
+
+def lighter(d: Body, limit: int, free: float, most: float, close: bool = False) -> tuple[list, float]:
+    """The shapes of a size, and how far its surface moved. `close`: it is also seen by one who stands on it."""
     clear = np.array([n in d.clear for n in d.names])[d.M]
-    pieces = groups(d)
+    pieces = groups(d, close)
     closed = np.zeros(len(d.P), bool)
     for ids, _, f in pieces:
         closed[ids] = solid(d.P[ids], f)
     unseen = hidden(d, closed, clear)
     collapse, done = Collapse(), {}
-    pieces = [Piece(d, ids, v, f, collapse, d.names[d.M[ids[0]]] in d.own, most, done) for ids, v, f in pieces if not unseen[ids].all()]
+    pieces = [p for p in pieces if not unseen[p[0]].all()]
+    near = nearness(d, pieces) if close else [0] * len(pieces)
+    pieces = [Piece(d, ids, v, f, collapse, d.names[d.M[ids[0]]] in d.own, most, done, x) for (ids, v, f), x in zip(pieces, near)]
     collapse.close()
     if not pieces:
         raise ValueError("nothing of it can be seen")
     left_out(d, pieces, most)
     nodes = blocks(d, pieces, most)
-    steps = [t for t in np.geomspace(1e-4, most, 90).tolist() if t > free] or [most]
+    free, last = min(free, most), most * max(n.near for n in nodes)
+    steps = [t for t in np.geomspace(1e-4, last, 90).tolist() if t > free] or [last]
     count = lambda got: sum(s[0] for s in got)
-    steps = [min(free, most), *steps]
+    steps = [free, *steps]
     for k, t in enumerate(steps):
-        got = [shape(n, t) for n in nodes]
+        got = [shape(n, t, free, most) for n in nodes]
         if sum(map(count, got)) <= limit:
             break
     at = [k] * len(nodes)                                   # what is left of the limit goes where the surface moved most
-    off = lambda i: max([s[1] for s in got[i]] + [p.gone for p in nodes[i].leaves if p.gone <= steps[at[i]]])
+    off = lambda i: max([s[1] for s in got[i]] + [p.gone for p in nodes[i].leaves if p.gone <= within(p, steps[at[i]], free, most)])
     todo = set(range(len(nodes)))
     while todo:
-        i = max(todo, key=off)
-        if not at[i] or off(i) <= steps[0]:
+        i = max(todo, key=lambda i: off(i) * nodes[i].near)
+        if not at[i] or off(i) <= free:
             todo.discard(i)
             continue
         at[i] -= 1
-        better = shape(nodes[i], steps[at[i]])
+        better = shape(nodes[i], steps[at[i]], free, most)
         if sum(map(count, got)) - count(got[i]) + count(better) > limit:
             at[i] += 1
             todo.discard(i)
@@ -408,6 +551,22 @@ def distinct(P, N, U, M) -> list:
     first[np.unique(i, axis=0, return_index=True)[1]] = True
     keep = first & (i[:, 0] != i[:, 1]) & (i[:, 1] != i[:, 2])
     return [a[keep] for a in (P, N, U, M)]
+
+
+def inside_out(P: np.ndarray) -> list[np.ndarray]:
+    """The closed shapes that look inward, each as its triangles: Unity draws no back faces, so one sees into them."""
+    f = weld(P.reshape(-1, 3)).reshape(-1, 3)
+    ok = np.flatnonzero((f[:, 0] != f[:, 1]) & (f[:, 1] != f[:, 2]) & (f[:, 0] != f[:, 2]))
+    if not len(ok):
+        return []
+    f = f[ok]
+    piece = apart(f)
+    order = np.argsort(piece, kind="stable")
+    out = []
+    for i in np.split(order, np.flatnonzero(np.diff(piece[order])) + 1):
+        if len(i) > 3 and volume(P[ok[i]]) < -1e-9 and solid(P[ok[i]][:, ::-1], f[i][:, ::-1]):
+            out.append(ok[i])
+    return out
 
 
 # ------------------------------------------------------------------ what a dropped part had covered
@@ -567,6 +726,8 @@ def pictures(out: Path, glb: Path, d: Draft, made: list[dict], shown: list[float
         bpy.data.objects.remove(ob)
     sc = bpy.context.scene
     stage(sc)
+    for m in bpy.data.materials:
+        m.use_backface_culling = True                       # as Unity does, whatever the file says
     cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
     sc.collection.objects.link(cam)
     sc.camera = cam
@@ -622,6 +783,9 @@ def make(o) -> dict:
     edge = d.P.reshape(-1, 3).min(0), d.P.reshape(-1, 3).max(0)
     sizes = [(f"SM_{root}_LOD0", master_mesh(glb, d))]
     made = [{"level": 0, "mesh": sizes[0][0], "limit": want[0]["limit"] if 0 in want else None, "triangles": len(d.P), "moved": 0.0}]
+    place = lambda p: {tuple(x) for x in np.round(p.mean(1), 3).tolist()}
+    there = place(d.P)                                      # LOD0 has holes where nobody looks: its shapes are whole in the other file
+    wrong = {0: [whole.P[i] for i in inside_out(whole.P) if place(whole.P[i]) & there]}
     for level in sorted(x for x in want if x):
         keep = np.array([l in KEPT[level] for _, l in whole.parts])[whole.K]
         if not keep.any():
@@ -630,21 +794,32 @@ def make(o) -> dict:
         body.clear, body.own, body.look = clear, own, look
         pixel = size / (shown[level - 1] * SCREEN)
         limit = min(int(want[level]["limit"]), made[-1]["triangles"])       # never heavier than the size before
-        got, moved = lighter(body, limit, FREE * pixel, MOST * pixel)
+        free = FREE * pixel
+        got, moved = lighter(body, limit, min(free, CLOSE), min(MOST * pixel, LOOSE), True) if level == 1 else lighter(body, limit, free, MOST * pixel)
+        if level == 1 and sum(s[0] for s in got) > limit:   # then only as good as from afar
+            got, moved = lighter(body, limit, free, MOST * pixel)
+        if sum(s[0] for s in got) > max(limit, 12) and (one := whole_box(body, MOST * pixel)):
+            got, moved = one, one[0][1]
         P, N, U, M = drawn(body, got, moved)
-        if len(P) > made[-1]["triangles"]:                  # never heavier than the size before: then that one does for both
+        if len(P) > made[-1]["triangles"] or level == 1 and k.all() and moved > CLOSE and len(last[0]) <= limit:
+            # never heavier than the size before, nor further off when that one, which lacks no part, fits: it does for both
             (P, N, U, M), moved = last, made[-1]["moved"]
         P = np.clip(P, *edge)                               # a box round a slanted piece may stick out: the model stays as large
         P, N, U, M = distinct(P, N, U, M)
         last = P, N, U, M
+        wrong[level] = [P[i] for i in inside_out(P)]
         sizes.append((f"SM_{root}_LOD{level}", glb.mesh(P, N, U, M)))
         made.append({"level": level, "mesh": sizes[-1][0], "limit": int(want[level]["limit"]), "triangles": len(P), "moved": round(moved, 4)})
     for x in made:
-        x["met"] = x["limit"] is None or x["triangles"] <= x["limit"]
+        x["met"], bad = x["limit"] is None or x["triangles"] <= x["limit"], wrong[x["level"]]
         if not x["met"]:
             why = ("the quality of the order lets no surface move further. A lighter quality or a simpler draft may fit" if not x["level"] else
                    f"with fewer its outline would move more than {MOST * size / (shown[x['level'] - 1] * SCREEN) * 100:.1f} cm")
             x["why"] = f"LOD{x['level']} has {x['triangles']} triangles, {x['triangles'] - x['limit']} over the limit of {x['limit']}: {why}"
+        if bad:
+            x["insideOut"], (a, b, c) = len(bad), np.concatenate(max(bad, key=lambda p: np.ptp(p.reshape(-1, 3), axis=0).max())).mean(0)
+            x["why"] = "; ".join([*([x["why"]] if "why" in x else []),
+                                  f"LOD{x['level']} has {len(bad)} closed shape{'s' * (len(bad) > 1)} inside out, the largest at {a:.2f}, {c:.2f}, {-b:.2f}: Unity shows its inner side"])
     f = out / f"{o.name}_sizes.glb"
     glb.save(f, root, sizes)
     pictures(out, f, d, made, shown)

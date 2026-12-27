@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   LOD2 in one run: one FBX, each size counted in the manifest and in the order's result, with a
   picture close by and one from where Unity changes (`tools/sizes.py`, `references/orders.md` § 7). A
   limit that cannot be met is said with its numbers. Orders without `lods` are as before.
+- LOD1 and LOD2 as Unity shows them: the closed boxes in them looked inward, and the pictures hid it by
+  drawing both sides of a face. Pictures now show no back faces, and a closed shape that is inside out is
+  counted and said (`insideOut`, `INSIDE OUT`). What lies under a groove of 5 mm or more is no longer cut
+  away as hidden. LOD1 uses its limit to stay near LOD0, what one walks on first. A floor over its LOD2
+  limit becomes one closed box as large as the tile.
 - `tools/test_order.py`, `tools/test_master.py`, `tools/test_sizes.py`. `tools/game_textures.py` can be imported.
 
 ### Added — the game export says what Unity needs

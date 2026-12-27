@@ -156,6 +156,15 @@ of its own:
   distance, the smallest that meets the limit, holds for the whole model. No card with a picture.
 - No surface moves more than 8 pixels of a 1080 screen, at the height where Unity first shows the
   size. A limit that asks for more is **not met**: the size keeps its shape and says so.
+- **LOD1 is also seen from close by**: on Low the player stands on it. So it uses its limit to stay
+  within 3 mm of LOD0, and goes further only as far as the limit asks, 15 cm at most; then the rule of
+  8 pixels holds for it too. What one walks on comes first (it stays level, at its height), then what is
+  up to eye height beside it. LOD0 itself is LOD1 when it fits, has no part of level `detail` and a
+  lighter one would be further off than 3 mm.
+- **A size that is still over its limit becomes one closed box** when that is what it looks like: from
+  each of three sides no more than 2 % of the box is empty, and the 8 pixels hold. It is as large as the
+  model, so tiles close up; each side has the colour of most of what lay there, a small part's goes. A
+  floor's LOD2 is 12 triangles this way. A bench, a railing or a station never does.
 - A size never has 0 triangles or more than the one before, or the run fails.
 - After a round by hand LOD0 is the blend as it stands, and LOD1 and LOD2 are made from it.
 
@@ -180,10 +189,16 @@ the same bounds. `game/<id>_game.json` has `lods` (`export-targets.md`). The web
 | `limit` | as ordered; `null` for an LOD0 the order gives no limit |
 | `triangles` | counted in the FBX, read back |
 | `moved` | metres, how far its outline is from LOD0's at most |
-| `met`, `why` | within the limit; `why` only when it is not, a sentence with the numbers |
+| `met`, `why` | within the limit; `why` only when it is not, or when a shape is inside out: a sentence with the numbers |
+| `insideOut` | only when there are any: how many closed shapes of this size look inward. Unity draws no back faces, so one sees into them; `why` names the largest and where it is |
 | `picture` | one camera for all sizes, the model as large in each |
 | `far` | the picture at the place where Unity changes: the model at `screenHeight` of the picture's height, `distance` metres away with a 60° camera and LOD bias 1. LOD0 and LOD1 are shown at the change between them, LOD2 where it takes over from LOD1. Look at it at full size: shrunk, it hides what the player would see |
 
 A limit that is not met does not fail the order: it goes to `review`, with `why` also as the `note` of
 `made` in `history`, in the log and in the last line of the run (`LIMIT NOT MET`). Map Studio's
 gate stops the model. What helps: a lighter `quality` for LOD0, a simpler draft, or a part's `level`.
+A shape that is inside out is said in the same places (`INSIDE OUT`) and leaves `met` as it is; it comes
+from the draft, whose triangles run the wrong way round there.
+
+The pictures of all sizes, and the `after` pictures of the master, show no back faces, whatever the
+materials say, because Unity draws none. The `before` pictures show the draft as Map Studio does.

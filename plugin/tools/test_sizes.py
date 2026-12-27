@@ -9,12 +9,16 @@ First with stand-ins for Blender (test_order.py's, and one for tools/sizes.py):
 - an order without `lods` runs the same tools, and its result has nothing of sizes;
 - with them: the limits go to sizes.py as the order has them, the FBX is made from its file, every other
   file from the master; the result, the log and the history;
-- a limit that is not met is said, also when the order is passed;
+- a limit that is not met is said, also when the order is passed; so is a shape that is inside out;
 - a size that is empty, heavier than the one before, missing in the FBX or without its picture stops the run.
 
 Then with Blender: three sizes within their limits, closed and facing outward, one set of materials, the
 model's bounds; a blend changed by hand; limits no shape can meet; a model without a main part; a run
 that is killed while the sizes are made, and the one after it.
+
+And tools/sizes.py by itself: a floor of plates as one closed box from afar, in two tones and level from
+close by; a deck on a high mast that is still right for one who stands on it; a shape that is inside out is
+found; the pictures show no back faces.
 """
 from __future__ import annotations
 
@@ -27,12 +31,14 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from struct import unpack_from
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import order
 import test_order
 from export_outputs import find_blender, glb_json
-from test_master import ball, box, paint, png, read, write_glb
+import test_master
+from test_master import ball, box, master, paint, png, quad, read, write_glb
 from test_order import Tools, check, cli, fbx_parts, folder, go, new, word
 
 HERE = Path(__file__).resolve().parent
@@ -130,6 +136,15 @@ def without(t: Path) -> None:
     said = word(order.passed, d)
     check(why in said and why in order.get(d / "order.json")["history"][-1]["note"], "and who passes it is told", said)
 
+    print("a shape that is inside out")
+    d, why = new(t / "e", "post", lods=LODS), "LOD1 has 1 closed shape inside out, the largest at 0.50, 0.50, 0.50: Unity shows its inner side"
+    said, o = go(d, Sizes(sizes=lambda out, s: s["lods"][1].update(insideOut=1, why=why))), order.get(d / "order.json")
+    check(o["state"] == "review" and said.endswith(f". INSIDE OUT: {why}") and "NOT MET" not in said, "the line says so", said)
+    check(o["result"]["lods"][1]["met"] and o["result"]["lods"][1]["why"] == why and o["history"][-1].get("note") == why, "the result and the history", o)
+    check(f"INSIDE OUT: {why}" in (d / "post_log.md").read_text(encoding="utf-8"), "the log")
+    said = word(order.passed, d)
+    check(why in said and why in order.get(d / "order.json")["history"][-1].get("note", ""), "and who passes it is told", said)
+
     print("what must stop it")
 
     def stops(name: str, why: str, what: str, tools: Tools, lods=LODS) -> None:
@@ -194,13 +209,137 @@ def by_hand(blender: str, d: Path) -> tuple:
     return order.sha1(d / "hut.blend"), cli(blender, "run", d), order.get(d / "order.json")
 
 
+def plate(lo, hi, c: float) -> list:
+    """A box whose upper edges are broken: 20 triangles."""
+    (x, y, z), (X, Y, Z) = lo, hi
+    ring = lambda h, i: [(x + i, h, Z - i), (X - i, h, Z - i), (X - i, h, z + i), (x + i, h, z + i)]
+    a, b, d = ring(y, 0), ring(Y - c, 0), ring(Y, c)
+    return quad(*a[::-1]) + quad(*d) + [t for p, q in ((a, b), (b, d)) for i in range(4) for t in quad(p[i], p[i - 3], q[i - 3], q[i])]
+
+
+# 2 x 2 m, 0.2 m high, its top at 0: a frame, a dark sheet, and on it four plates in two tones with 12 mm between
+FLOOR = [("frame", "main", [t for lo, hi in (((0, -0.2, 0), (2, 0, 0.1)), ((0, -0.2, 1.9), (2, 0, 2)), ((0, -0.2, 0.1), (0.1, 0, 1.9)), ((1.9, -0.2, 0.1), (2, 0, 1.9)))
+                            for t in plate(lo, hi, 0.012)], 0),
+         ("sheet", "main", box((0.1, -0.2, 0.1), (1.9, -0.05, 1.9)), 3),
+         *((f"plates_{k}", "main", [t for x, z in at for t in plate((x, -0.05, z), (x + 0.894, 0, z + 0.894), 0.007)], k)
+           for k, at in ((1, ((0.1, 0.1), (1.006, 1.006))), (2, ((0.1, 1.006), (1.006, 0.1)))))]
+DECK = [*FLOOR, ("mast", "main", box((0.9, -60, 0.9), (1.1, -0.2, 1.1)), 0), ("stand", "main", box((0.98, 0, 1.4), (1.02, 1.4, 1.44)), 0),
+        ("lamp", "main", ball((1, 1.5, 1.42), 0.15, 24), 1)]
+TURNED = [("body", "main", box((0, 0, 0), (1, 1, 1)), 0), ("wrong", "main", [t[::-1] for t in box((2, 0, 0), (3, 1, 1))], 1)]
+BELOW = [("sheet", "main", quad((0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)), 3)]        # it looks down
+STEPS = [x for i in range(6) for x in ((f"tread{i}", "main", box((0, i * 0.2, i * 0.3), (2, i * 0.2 + 0.05, i * 0.3 + 0.3)), 0),
+                                       (f"edge{i}", "part", box((0, i * 0.2, i * 0.3 - 0.02), (2, i * 0.2 + 0.05, i * 0.3)), 1))]
+ALONE = [("floor", FLOOR, (1000, 108, 12)), ("deck", DECK, (3000, 1500, 60)), ("turned", TURNED, (100, 100, 100)), ("below", BELOW, (10, 10, 10)),
+         ("steps", STEPS, (1000, 1000, 100))]
+
+
+def alone(t: Path, blender: str, name: str, parts: list, limits) -> tuple:
+    """master.py and sizes.py by themselves: what the second says, and [(material, triangle)] of each size."""
+    t.mkdir(parents=True, exist_ok=True)
+    f, out = t / f"{name}_draft.glb", t / name
+    tone = lambda *c: {"name": f"tone_{c[0]:g}", "doubleSided": True, "pbrMetallicRoughness": {"baseColorFactor": [*c, 1], "metallicFactor": 0, "roughnessFactor": 0.8}}
+    write_glb(f, parts, [tone(0.1, 0.4, 0.4), tone(0.5, 0.6, 0.7), tone(0.3, 0.45, 0.6), tone(0.02, 0.02, 0.02)])
+    code, said = master("make", f, out, "--name", name, "--materials", t / "none", "--whole")
+    if code:
+        return said, []
+    (out / "lods.json").write_text(json.dumps([{**w, "limit": n} for w, n in zip(WANT, limits)]), encoding="utf-8")
+    code, text = test_master.blender("--python", HERE / "sizes.py", "--", out, "--name", name, "--materials", t / "none", "--lods", out / "lods.json")
+    said = next((x for x in reversed(text.splitlines()) if x.startswith("RESULT ")), "")
+    if code or not said:
+        return text[-800:], []
+    b = (out / f"{name}_sizes.glb").read_bytes()
+    n = unpack_from("<I", b, 12)[0]
+    g, blob = json.loads(b[20:20 + n]), b[28 + n:]
+
+    def numbers(i: int) -> list:
+        a = g["accessors"][i]
+        k, w = {5123: "H", 5125: "I", 5126: "f"}[a["componentType"]], {"SCALAR": 1, "VEC3": 3}[a["type"]]
+        x = unpack_from(f"<{a['count'] * w}{k}", blob, g["bufferViews"][a["bufferView"]].get("byteOffset", 0) + a.get("byteOffset", 0))
+        return list(x) if w == 1 else [x[i:i + 3] for i in range(0, len(x), 3)]
+    sizes = []
+    for m in g["meshes"]:
+        sizes.append([])
+        for p in m["primitives"]:
+            at = numbers(p["attributes"]["POSITION"])
+            i = numbers(p["indices"]) if "indices" in p else range(len(at))
+            sizes[-1] += [(p["material"], tuple(at[x] for x in i[k:k + 3])) for k in range(0, len(i), 3)]
+    return json.loads(said[7:])["lods"], sizes
+
+
+def full(tris) -> float:
+    """The room inside; below 0 for a shape that looks inward."""
+    return sum(a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]) for a, b, c in tris) / 6
+
+
+def looks_up(t) -> bool:
+    u, v = [[t[i][k] - t[0][k] for k in range(3)] for i in (1, 2)]
+    n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+    return n[1] > 0.99 * sum(x * x for x in n) ** 0.5
+
+
+def sizes_alone(t: Path, blender: str, got: dict) -> None:
+    near = lambda a, b, by: abs(a - b) <= by * abs(b)
+    print("with Blender: a floor of plates")
+    said, sizes = got["floor"].result()
+    check(len(sizes) == 3 and all(x["met"] and "why" not in x for x in said), "three sizes within their limits", said)
+    if len(sizes) == 3:
+        one, two = [x[1] for x in sizes[1]], [x[1] for x in sizes[2]]
+        check(len(two) == 12 and near(full(two), 2 * 2 * 0.2, 1e-3), "from afar one closed box, facing outward, as large as the tile", (len(two), full(two)))
+        check(ends([p for x in two for p in x]) == [0, -0.2, 0, 2, 0, 2], "so its neighbours close up", ends([p for x in two for p in x]))
+        up, side = {m for m, x in sizes[2] if looks_up(x)}, {m for m, x in sizes[2] if ptp(x) > 0.1}
+        check(len(up) == len(side) == 1 and up < {m for m, x in sizes[0] if looks_up(x) and x[0][0] > 0.1} and side == {frame(sizes[0])}, "its top has the colour of a plate, its sides the frame's", (up, side))
+        tops = [(m, x) for m, x in sizes[1] if looks_up(x) and max(p[1] for p in x) > -0.02]
+        check(len({m for m, _ in tops}) == 3, "from close by both tones of the plates and the frame", {m for m, _ in tops})
+        check(all(abs(p[1]) < 0.001 for _, x in tops for p in x), "level, and as high as they were", {round(p[1], 4) for _, x in tops for p in x})
+        true = 2 * 2 * 0.2 - 0.05 * (1.8 ** 2 - 4 * 0.894 ** 2)
+        check(near(full(one), true, 0.01), "no shape of it faces inward", (full(one), true))
+
+    print("with Blender: a deck on a mast of 60 m")
+    said, sizes = got["deck"].result()
+    check(len(sizes) == 3 and said[1]["met"] and said[1]["moved"] <= 0.005, "LOD1 is as near as its limit allows, not as its height would let it", said)
+    if len(sizes) == 3:
+        lamp = [x for _, x in sizes[1] if min(p[1] for p in x) > 1.3 and max(abs(p[0] - 1) for p in x) > 0.03]
+        check(len(lamp) > 60 and len(sizes[2]) <= 60, "the lamp is round from close by; LOD2 is as light as before", (len(lamp), len(sizes[2])))
+        check(all(abs(p[1]) < 0.001 for _, x in sizes[1] if looks_up(x) and -0.02 < x[0][1] < 0.02 for p in x), "what one stands on is level")
+
+    print("with Blender: steps with a coloured edge")
+    said, sizes = got["steps"].result()
+    check(len(sizes) == 3 and said[1]["moved"] == 0 and said[1]["triangles"] <= said[0]["triangles"], "LOD0 lacks no part and fits: LOD1 is no further off", said)
+    if len(sizes) == 3:
+        edge = next(m for m, x in sizes[0] if min(p[2] for p in x) < -0.01)
+        at = {int(min(p[1] for p in x) / 0.2 + 0.01) for m, x in sizes[1] if m == edge}
+        check(len(at) == 6, "each step keeps its edge", at)
+
+    print("with Blender: a draft with a box that is inside out")
+    said, sizes = got["turned"].result()
+    check(len(sizes) == 3 and all(x["met"] and x.get("insideOut") == 1 and "1 closed shape inside out, the largest at 2.50, 0.50, 0.50" in x["why"] for x in said),
+          "found in every size, and where it is", said)
+    said, sizes = got["below"].result()
+    check(len(sizes) == 3 and not any(x.get("insideOut") for x in said), "an open sheet has no inside", said)
+    seen = "import bpy; print('SEEN', *[round(max(p) - min(p), 2) for f in %r for p in [bpy.data.images.load(f).pixels[:]] for p in [p[1::4]]])"
+    out = test_master.blender("--python-expr", seen % [str(t / x / "review" / f) for x in ("below", "floor") for f in ("lod0.jpg", "lod1.jpg", "lod2.jpg")])[1]
+    span = [float(x) for x in next((l for l in out.splitlines() if l.startswith("SEEN")), "SEEN").split()[1:]]
+    check(len(span) == 6 and max(span[:3]) < 0.05 and min(span[3:]) > 0.2, "seen from behind it is not in the pictures, as in Unity", span or out[-300:])
+
+
+def ptp(t) -> float:
+    """How high a triangle is."""
+    return max(p[1] for p in t) - min(p[1] for p in t)
+
+
+def frame(size) -> int:
+    return next(m for m, x in size if min(p[0] for p in x) == 0)
+
+
 def with_blender(t: Path, blender: str) -> None:
+    test_master.BLENDER = blender
     far = [("post", "main", [x for i in range(4) for x in box((i * 5, 0, 0), (i * 5 + 1, 1, 1))] + ball((2.5, 3, 0.5), 1, 24), 0)]
     one, two, three, four = hut(t / "one"), hut(t / "two", far, [{**w, "limit": 24 if w["level"] else 300} for w in WANT]), hut(t / "three", [(n, "part", *x) for n, _, *x in HUT]), hut(t / "four")
     with ThreadPoolExecutor(3) as pool:                     # three Blenders at most
         first = pool.submit(lambda: (cli(blender, "run", one), {k: (one / k).read_bytes() for k in folder(one) if k.startswith(("game/hut", "web", "hut_original"))}, by_hand(blender, one)))
         rest = pool.submit(lambda: (cli(blender, "run", two), cli(blender, "run", three)))
         kill = pool.submit(killed, blender, four)
+        got = {name: pool.submit(alone, t / "alone", blender, name, parts, limits) for name, parts, limits in ALONE}
     (code, said), was, (hand, (code2, said2), o) = first.result()
 
     print("with Blender: three sizes")
@@ -241,6 +380,7 @@ def with_blender(t: Path, blender: str) -> None:
     o, left, (code, said), after, work = kill.result()
     check(o["state"] == "working" and "result" not in o and left == {"hut_draft.glb"}, "not finished, and no file says it is", (o["state"], left))
     check(code == 0 and after["state"] == "review" and len(after["result"]["lods"]) == 3 and not work, "the next run cleans up and works", said)
+    sizes_alone(t / "alone", blender, got)
 
 
 def main() -> int:

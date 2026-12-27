@@ -51,6 +51,8 @@ LEVELS = {"part": "_Part", "detail": "_Detail"}                             # "m
 KINDS = ("flat", "glow", "glass")
 SAME_COLOUR, SAME_ROUGHNESS, SAME_METALLIC = 2.5, 0.08, 0.05
 GAP = 0.001                # a surface this close to another one is covered by it
+SMALL = 64                 # a piece of so few triangles goes to sizes.py as it is in the draft
+NARROW = 0.005             # a groove this wide shows what lies under it
 WAVE_LENGTH, WAVE_HEIGHT, WAVE_COUNT = 0.4, 0.06, 6     # the longest, the highest, the fewest
 DTYPE = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
 WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
@@ -641,6 +643,49 @@ def hidden(d: Draft, closed: np.ndarray, clear: np.ndarray) -> np.ndarray:
         if fine == 0 and len(rest) == len(todo):
             break
         todo = rest
+
+    # A net of points steps over a groove between two plates. So from a point of a face that is still hidden,
+    # along the face to the walls of what covers it: a groove is on the other side of such a wall.
+    steps, up = np.arange(1, 5) * NARROW / 2, [(0.0, 0.0, 1.0), *spread(16)]
+
+    def groove(t: int, side: int) -> bool:
+        p, n = d.P[t], -d.F[t] if side else d.F[t]
+        e = np.roll(p, -1, 0) - p
+        e /= np.linalg.norm(e, axis=1, keepdims=True)
+        inward = np.cross(n, e) * (1 if np.cross(e[0], e[1]) @ n > 0 else -1)
+        x = e[np.abs(e @ e.T).sum(1).argmin()]              # the side that is most across the others
+        y = np.cross(n, x)
+        f, down = n.tolist(), (-n).tolist()
+        for q in cells(2) @ p:
+            on = q + n * GAP
+            hit = cast(on.tolist(), f)
+            for start in [on] + ([on + n * (hit[3] + GAP / 5)] if hit[2] is not None else []):      # on the face, and in what covers it
+                for way in (x, -x, y, -y):
+                    slope = inward @ way
+                    room = np.where(slope < -1e-9, ((q - p) * inward).sum(1) / np.where(slope < -1e-9, -slope, 1), math.inf).min()
+                    at, w = 0.0, way.tolist()
+                    for _ in range(40):
+                        hit = cast((start + way * at).tolist(), w, room - at)
+                        if hit[2] is None:
+                            break
+                        at += hit[3]
+                        for s in steps.tolist():
+                            if at + s >= room:
+                                break
+                            spot = start + way * (at + s)
+                            if start is not on:
+                                under = cast(spot.tolist(), down)
+                                if under[2] is None or ids[under[2]] != t:
+                                    continue
+                                spot = spot - n * (under[3] - GAP)
+                            if open_from(spot.tolist(), f, up):
+                                return True
+                        at += 5 * GAP
+        return False
+
+    for t, side in todo:
+        if longest[t] > 3 * NARROW and not (side and seen[t][0]) and groove(t, side):
+            seen[t][side] = True
     return ~np.array(seen).any(1)
 
 
@@ -990,8 +1035,10 @@ def make(o) -> dict:
             w, g, x = done[key]
             w = w + at
         if o.whole:
-            nor, uv, mat = (d.N[p], d.U[p], d.M2[p]) if len(g) == len(f) else dress(d, p, none, w, g, o.tolerance)[1:]
-            whole.append(((v[f] if len(g) == len(f) else w[g]), nor, uv, mat, np.full(len(g), d.K[p[0]])))
+            if len(g) == len(f) or len(f) <= SMALL:         # a plate is not to be simplified twice: it would lean
+                whole.append((v[f], d.N[p], d.U[p], d.M2[p], d.K[p]))
+            else:
+                whole.append((w[g], *dress(d, p, none, w, g, o.tolerance)[1:], np.full(len(g), d.K[p[0]])))
             if gone[p].all():
                 continue
         if len(g) == len(f):
@@ -1226,6 +1273,9 @@ def pictures(o) -> dict:
             bpy.data.objects.remove(ob)
         sc = bpy.context.scene
         stage(sc)
+        if side == "after":
+            for m in bpy.data.materials:
+                m.use_backface_culling = True               # as Unity does, whatever the file says
         cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
         sc.collection.objects.link(cam)
         sc.camera = cam
