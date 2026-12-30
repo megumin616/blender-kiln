@@ -91,10 +91,10 @@ namespace BlenderKiln
         /// Unity may drop triangles without area, so a few fewer is a warning. More, or many fewer, is
         /// another mesh than the one that was measured.
         /// </summary>
-        public static void CheckTriangles(int found, int wanted, KilnReport report)
+        public static void CheckTriangles(int found, int wanted, KilnReport report, string what = "the model")
         {
             if (found == wanted) return;
-            var message = $"the model has {found} triangles, the manifest says {wanted}";
+            var message = $"{what} has {found} triangles, the manifest says {wanted}";
             if (found < wanted && wanted - found <= wanted / 100) report.Warn(message + " (Unity drops triangles without area)");
             else report.Error(message);
         }

@@ -256,6 +256,11 @@ relative to the file with `/`:
 - `triangles`: of all meshes in the FBX. When it holds sizes (`<Mesh>_LOD0`, `_LOD1`, ..: an order's,
   `orders.md`), that is their sum, and `lods` has each: `[{"level": 0, "mesh": "SM_Chair_LOD0",
   "triangles": 864}, ...]`. No such meshes, no `lods`.
+- `moving`: only for an order whose parts move (`orders.md` § 8), or with `--moving FILE`, a JSON list of
+  `{"id", "parts"}`: `[{"id": "m1", "parts": ["blades"], "bounds": {"min", "max"}, "meshes": [{"level": 0,
+  "mesh": "SM_Fan__m1_LOD0", "triangles": 420}, ...]}]`. `bounds` are those of level 0, in Unity's axes.
+  `lods` then keeps one entry a level: the mesh that stands still (the first group's when nothing does),
+  with the triangles of **all** meshes of the level. An FBX without one of the meshes fails the export.
 - `animated`: it has a clip or a rig. `vertexColors`:
   Unity's URP Lit does not show them.
 - `materials`: those the faces use, `name` as the FBX has it. It can differ from the GLB's:

@@ -234,20 +234,33 @@ ALONE = [("floor", FLOOR, (1000, 108, 12)), ("deck", DECK, (3000, 1500, 60)), ("
 
 
 def alone(t: Path, blender: str, name: str, parts: list, limits) -> tuple:
-    """master.py and sizes.py by themselves: what the second says, and [(material, triangle)] of each size."""
+    """master.py and sizes.py by themselves: what the second says of each size, and [(material, triangle)] of each."""
+    said, sizes = made(t, name, parts, limits)
+    return (said["lods"], [*sizes.values()]) if sizes else (said, [])
+
+
+def made(t: Path, name: str, parts: list, limits, moving: list = ()) -> tuple:
+    """What sizes.py says, and {mesh: [(material, triangle)]} of its file. `moving`: the groups of parts that move."""
     t.mkdir(parents=True, exist_ok=True)
     f, out = t / f"{name}_draft.glb", t / name
     tone = lambda *c: {"name": f"tone_{c[0]:g}", "doubleSided": True, "pbrMetallicRoughness": {"baseColorFactor": [*c, 1], "metallicFactor": 0, "roughnessFactor": 0.8}}
     write_glb(f, parts, [tone(0.1, 0.4, 0.4), tone(0.5, 0.6, 0.7), tone(0.3, 0.45, 0.6), tone(0.02, 0.02, 0.02)])
-    code, said = master("make", f, out, "--name", name, "--materials", t / "none", "--whole")
+    (t / f"{name}_moving.json").write_text(json.dumps(moving), encoding="utf-8")
+    groups = ["--moving", t / f"{name}_moving.json"] if moving else []
+    code, said = master("make", f, out, "--name", name, "--materials", t / "none", "--whole", *groups)
     if code:
-        return said, []
+        return said, {}
     (out / "lods.json").write_text(json.dumps([{**w, "limit": n} for w, n in zip(WANT, limits)]), encoding="utf-8")
-    code, text = test_master.blender("--python", HERE / "sizes.py", "--", out, "--name", name, "--materials", t / "none", "--lods", out / "lods.json")
+    code, text = test_master.blender("--python", HERE / "sizes.py", "--", out, "--name", name, "--materials", t / "none", "--lods", out / "lods.json", *groups)
     said = next((x for x in reversed(text.splitlines()) if x.startswith("RESULT ")), "")
     if code or not said:
-        return text[-800:], []
-    b = (out / f"{name}_sizes.glb").read_bytes()
+        return text[-800:], {}
+    return json.loads(said[7:]), meshes(out / f"{name}_sizes.glb")
+
+
+def meshes(f: Path) -> dict:
+    """{mesh: [(material, triangle)]} of a GLB, as the points are in the file."""
+    b = f.read_bytes()
     n = unpack_from("<I", b, 12)[0]
     g, blob = json.loads(b[20:20 + n]), b[28 + n:]
 
@@ -256,14 +269,14 @@ def alone(t: Path, blender: str, name: str, parts: list, limits) -> tuple:
         k, w = {5123: "H", 5125: "I", 5126: "f"}[a["componentType"]], {"SCALAR": 1, "VEC3": 3}[a["type"]]
         x = unpack_from(f"<{a['count'] * w}{k}", blob, g["bufferViews"][a["bufferView"]].get("byteOffset", 0) + a.get("byteOffset", 0))
         return list(x) if w == 1 else [x[i:i + 3] for i in range(0, len(x), 3)]
-    sizes = []
+    out = {}
     for m in g["meshes"]:
-        sizes.append([])
+        out[m["name"]] = []
         for p in m["primitives"]:
             at = numbers(p["attributes"]["POSITION"])
             i = numbers(p["indices"]) if "indices" in p else range(len(at))
-            sizes[-1] += [(p["material"], tuple(at[x] for x in i[k:k + 3])) for k in range(0, len(i), 3)]
-    return json.loads(said[7:])["lods"], sizes
+            out[m["name"]] += [(p["material"], tuple(at[x] for x in i[k:k + 3])) for k in range(0, len(i), 3)]
+    return out
 
 
 def full(tris) -> float:

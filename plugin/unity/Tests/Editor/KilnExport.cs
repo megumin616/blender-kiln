@@ -97,20 +97,93 @@ namespace BlenderKiln.Tests
         }
 
         /// <summary>
+        /// The same marker as a model that moves: the body stands still, X is one moving group, Y and Z another, and
+        /// every group is there at three levels. The levels have the same shape: only their names matter here.
+        /// </summary>
+        public static readonly (string Name, int[] Parts)[] MovingObjects = new[] { 0, 1, 2 }.SelectMany(level => new[]
+        {
+            ($"SM_AxisMarker_LOD{level}", new[] { 0 }), ($"SM_AxisMarker__m1_LOD{level}", new[] { 1 }),
+            ($"SM_AxisMarker__m2_LOD{level}", new[] { 2, 3 })
+        }).ToArray();
+
+        public const string MovingLists = @"""lods"": [
+    { ""level"": 0, ""mesh"": ""SM_AxisMarker_LOD0"", ""triangles"": 48 },
+    { ""level"": 1, ""mesh"": ""SM_AxisMarker_LOD1"", ""triangles"": 48 },
+    { ""level"": 2, ""mesh"": ""SM_AxisMarker_LOD2"", ""triangles"": 48 }
+  ],
+  ""moving"": [
+    { ""id"": ""m1"", ""parts"": [""x""], ""bounds"": { ""min"": [0.1, 0.05, -0.05], ""max"": [0.5, 0.15, 0.05] }, ""meshes"": [
+      { ""level"": 0, ""mesh"": ""SM_AxisMarker__m1_LOD0"", ""triangles"": 12 },
+      { ""level"": 1, ""mesh"": ""SM_AxisMarker__m1_LOD1"", ""triangles"": 12 },
+      { ""level"": 2, ""mesh"": ""SM_AxisMarker__m1_LOD2"", ""triangles"": 12 } ] },
+    { ""id"": ""m2"", ""parts"": [""y"", ""z""], ""bounds"": { ""min"": [-0.05, 0.05, -0.05], ""max"": [0.05, 0.9, 0.7] }, ""meshes"": [
+      { ""level"": 0, ""mesh"": ""SM_AxisMarker__m2_LOD0"", ""triangles"": 24 },
+      { ""level"": 1, ""mesh"": ""SM_AxisMarker__m2_LOD1"", ""triangles"": 24 },
+      { ""level"": 2, ""mesh"": ""SM_AxisMarker__m2_LOD2"", ""triangles"": 24 } ] }
+  ],
+  ""animated""";
+
+        /// <summary>Makes this the export of a model that moves.</summary>
+        public KilnExport Moving(bool fbx = true)
+        {
+            if (fbx) WriteFbx(p => p, objects: MovingObjects);
+            return Change("\"triangles\": 48, \"animated\"", "\"triangles\": 144, " + MovingLists);
+        }
+
+        /// <summary>
         /// ASCII FBX 7.4 in metres, Y up. FBX is right-handed and Unity negates X, so X is mirrored and
         /// the corner order reversed here. The options make the mistakes that the checks must find.
         /// </summary>
+        /// <param name="objects">The objects and which of Parts each has. Null: one object with all.</param>
         public void WriteFbx(Func<Vector3, Vector3> move, bool flipNormals = false, bool flipFaces = false,
-            string[] materials = null)
+            string[] materials = null, (string Name, int[] Parts)[] objects = null)
         {
             materials ??= Parts.Select(p => p.Material).ToArray();
+            objects ??= new[] { ("AxisMarker", Enumerable.Range(0, Parts.Length).ToArray()) };
+            var fbx = new StringBuilder();
+            fbx.Append("; FBX 7.4.0 project file\nFBXHeaderExtension:  {\n\tFBXHeaderVersion: 1003\n\tFBXVersion: 7400\n}\n")
+                .Append("GlobalSettings:  {\n\tVersion: 1000\n\tProperties70:  {\n");
+            foreach (var (name, value) in new[]
+                     {
+                         ("UpAxis", 1), ("UpAxisSign", 1), ("FrontAxis", 2), ("FrontAxisSign", 1), ("CoordAxis", 0),
+                         ("CoordAxisSign", 1)
+                     })
+                fbx.Append($"\t\tP: \"{name}\", \"int\", \"Integer\", \"\",{value}\n");
+            fbx.Append("\t\tP: \"UnitScaleFactor\", \"double\", \"Number\", \"\",100\n\t}\n}\n");
+            fbx.Append($"Definitions:  {{\n\tVersion: 100\n\tCount: {1 + 2 * objects.Length + materials.Length}\n")
+                .Append($"\tObjectType: \"GlobalSettings\" {{\n\t\tCount: 1\n\t}}\n\tObjectType: \"Model\" {{\n\t\tCount: {objects.Length}\n\t}}\n")
+                .Append($"\tObjectType: \"Geometry\" {{\n\t\tCount: {objects.Length}\n\t}}\n")
+                .Append($"\tObjectType: \"Material\" {{\n\t\tCount: {materials.Length}\n\t}}\n}}\n");
+
+            fbx.Append("Objects:  {\n");
+            for (var i = 0; i < materials.Length; i++)
+                fbx.Append($"\tMaterial: {1000 + i}, \"Material::{materials[i]}\", \"\" {{\n\t\tVersion: 102\n")
+                    .Append("\t\tShadingModel: \"lambert\"\n\t\tProperties70:  {\n")
+                    .Append("\t\t\tP: \"DiffuseColor\", \"Color\", \"\", \"A\",0.8,0.8,0.8\n\t\t}\n\t}\n");
+            for (var i = 0; i < objects.Length; i++) WriteMesh(fbx, i, objects[i], move, flipNormals, flipFaces);
+            fbx.Append("}\n");
+            fbx.Append("Connections:  {\n");
+            for (var i = 0; i < objects.Length; i++)
+            {
+                fbx.Append($"\tC: \"OO\",{500 + i},0\n\tC: \"OO\",{100 + i},{500 + i}\n");
+                foreach (var part in objects[i].Parts.Where(part => part < materials.Length))
+                    fbx.Append($"\tC: \"OO\",{1000 + part},{500 + i}\n");
+            }
+
+            fbx.Append("}\n");
+            File.WriteAllText(FbxPath, fbx.ToString(), new UTF8Encoding(false));
+        }
+
+        static void WriteMesh(StringBuilder fbx, int number, (string Name, int[] Parts) entry, Func<Vector3, Vector3> move,
+            bool flipNormals, bool flipFaces)
+        {
             var points = new List<string>();
             var indices = new List<string>();
             var normals = new List<string>();
             var uvs = new List<string>();
             var slots = new List<string>();
-            for (var part = 0; part < Parts.Length; part++)
-                foreach (var (corners, normal) in BoxFaces(Parts[part].Min, Parts[part].Max))
+            for (var slot = 0; slot < entry.Parts.Length; slot++)
+                foreach (var (corners, normal) in BoxFaces(Parts[entry.Parts[slot]].Min, Parts[entry.Parts[slot]].Max))
                 {
                     for (var i = 0; i < 4; i++)
                     {
@@ -122,30 +195,10 @@ namespace BlenderKiln.Tests
                         uvs.Add($"{Number(i is 1 or 2 ? 1 : 0)},{Number(i >= 2 ? 1 : 0)}");
                     }
 
-                    slots.Add(Number(part));
+                    slots.Add(Number(slot));
                 }
 
-            var fbx = new StringBuilder();
-            fbx.Append("; FBX 7.4.0 project file\nFBXHeaderExtension:  {\n\tFBXHeaderVersion: 1003\n\tFBXVersion: 7400\n}\n")
-                .Append("GlobalSettings:  {\n\tVersion: 1000\n\tProperties70:  {\n");
-            foreach (var (name, value) in new[]
-                     {
-                         ("UpAxis", 1), ("UpAxisSign", 1), ("FrontAxis", 2), ("FrontAxisSign", 1), ("CoordAxis", 0),
-                         ("CoordAxisSign", 1)
-                     })
-                fbx.Append($"\t\tP: \"{name}\", \"int\", \"Integer\", \"\",{value}\n");
-            fbx.Append("\t\tP: \"UnitScaleFactor\", \"double\", \"Number\", \"\",100\n\t}\n}\n");
-            fbx.Append($"Definitions:  {{\n\tVersion: 100\n\tCount: {3 + materials.Length}\n")
-                .Append("\tObjectType: \"GlobalSettings\" {\n\t\tCount: 1\n\t}\n\tObjectType: \"Model\" {\n\t\tCount: 1\n\t}\n")
-                .Append("\tObjectType: \"Geometry\" {\n\t\tCount: 1\n\t}\n")
-                .Append($"\tObjectType: \"Material\" {{\n\t\tCount: {materials.Length}\n\t}}\n}}\n");
-
-            fbx.Append("Objects:  {\n");
-            for (var i = 0; i < materials.Length; i++)
-                fbx.Append($"\tMaterial: {1000 + i}, \"Material::{materials[i]}\", \"\" {{\n\t\tVersion: 102\n")
-                    .Append("\t\tShadingModel: \"lambert\"\n\t\tProperties70:  {\n")
-                    .Append("\t\t\tP: \"DiffuseColor\", \"Color\", \"\", \"A\",0.8,0.8,0.8\n\t\t}\n\t}\n");
-            fbx.Append("\tGeometry: 100, \"Geometry::AxisMarker\", \"Mesh\" {\n");
+            fbx.Append($"\tGeometry: {100 + number}, \"Geometry::{entry.Name}\", \"Mesh\" {{\n");
             Array(fbx, "Vertices", points, 3);
             Array(fbx, "PolygonVertexIndex", indices, 1);
             fbx.Append("\t\tGeometryVersion: 124\n");
@@ -160,12 +213,8 @@ namespace BlenderKiln.Tests
             fbx.Append("\t\t}\n\t\tLayer: 0 {\n\t\t\tVersion: 100\n");
             foreach (var type in new[] { "LayerElementNormal", "LayerElementUV", "LayerElementMaterial" })
                 fbx.Append($"\t\t\tLayerElement:  {{\n\t\t\t\tType: \"{type}\"\n\t\t\t\tTypedIndex: 0\n\t\t\t}}\n");
-            fbx.Append("\t\t}\n\t}\n\tModel: 200, \"Model::AxisMarker\", \"Mesh\" {\n\t\tVersion: 232\n")
-                .Append("\t\tShading: T\n\t\tCulling: \"CullingOff\"\n\t}\n}\n");
-            fbx.Append("Connections:  {\n\tC: \"OO\",200,0\n\tC: \"OO\",100,200\n");
-            for (var i = 0; i < materials.Length; i++) fbx.Append($"\tC: \"OO\",{1000 + i},200\n");
-            fbx.Append("}\n");
-            File.WriteAllText(FbxPath, fbx.ToString(), new UTF8Encoding(false));
+            fbx.Append($"\t\t}}\n\t}}\n\tModel: {500 + number}, \"Model::{entry.Name}\", \"Mesh\" {{\n\t\tVersion: 232\n")
+                .Append("\t\tShading: T\n\t\tCulling: \"CullingOff\"\n\t}\n");
         }
 
         /// <summary>Six quads; seen from outside the corners go clockwise, which is Unity's front.</summary>

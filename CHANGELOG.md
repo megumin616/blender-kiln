@@ -4,7 +4,23 @@ All notable changes to blender-kiln are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.1.0] — 2026-12-29
+
+### Added — parts of an order's model that move are meshes of their own
+
+- An order can name the groups of parts that move (`moving`, `references/orders.md` § 8), for any model.
+  Each group is a mesh of its own in the FBX at every size, `SM_<Name>__<id>_LOD<n>`, whatever the level
+  of its parts and however small. No triangle is shared, joined or boxed across groups, and what only
+  another group covers stays: nothing is open behind a part that has moved away.
+- No mesh of a size has more triangles than its own one at the size before.
+- Limits and counts are of all meshes of a size together. `game/<name>_game.json` lists the meshes,
+  triangles and bounds of each group (`moving`, `references/export-targets.md`).
+- A `moving` that cannot be right (an unknown part, a part in two groups, an id twice, an empty group)
+  fails before Blender starts. A blend made before its parts moved apart is told, as it can have holes.
+- Unity importer: checks models with moving parts (`moving`): one LODGroup, every mesh at its level,
+  triangles of each level.
+- Points stay in the model's axes and no animation is written. An order without `moving` gives what it
+  gave before. New: `tools/test_moving.py`.
 
 ### Added — orders from Map Studio
 

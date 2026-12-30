@@ -103,6 +103,7 @@ namespace BlenderKiln
             KilnGeometry.CheckBounds(min, max, manifest.BoundsMin, manifest.BoundsMax, report);
             KilnGeometry.CheckTriangles(sample.TriangleCount, manifest.Triangles, report);
             KilnGeometry.CheckNormals(sample, report);
+            if (manifest.Moving.Count > 0) CheckMoving(model, manifest, report);
 
             if (manifest.Materials.Count == 0)
             {
@@ -122,6 +123,64 @@ namespace BlenderKiln
             }
 
             KilnGeometry.CheckMaterials(found, manifest.Materials.Select(m => m.Name), report);
+        }
+
+        /// <summary>
+        /// Every moving group is a mesh of its own at every level, and still and moving meshes switch and fade
+        /// together: one LODGroup. Unity builds that group from the _LOD names, so here it is only checked.
+        /// </summary>
+        static void CheckMoving(GameObject model, KilnManifest manifest, KilnReport report)
+        {
+            var renderers = model.GetComponentsInChildren<Renderer>(true);
+            var groups = model.GetComponentsInChildren<LODGroup>(true);
+            var moving = manifest.Moving.SelectMany(g => g.Meshes).ToList();
+            foreach (var wanted in moving)
+            {
+                var found = renderers.Where(r => r.name == wanted.Mesh).ToList();
+                if (found.Count == 1) KilnGeometry.CheckTriangles(Triangles(found[0]), wanted.Triangles, report, $"mesh {wanted.Mesh}");
+                else report.Error($"the FBX has {found.Count} objects named {wanted.Mesh}, the manifest has it as one moving mesh");
+            }
+
+            if (manifest.Levels.Count < 2)
+            {
+                if (groups.Length > 0) report.Error("the FBX has levels of detail, the manifest lists none");
+                return;
+            }
+
+            if (groups.Length != 1)
+            {
+                report.Error($"Unity made {groups.Length} LODGroups of the FBX instead of 1: every mesh name must end in _LOD and its level");
+                return;
+            }
+
+            var levels = groups[0].GetLODs();
+            if (levels.Length != manifest.Levels.Count)
+            {
+                report.Error($"Unity made {levels.Length} levels of the FBX, the manifest has {manifest.Levels.Count}");
+                return;
+            }
+
+            for (var i = 0; i < levels.Length; i++)
+            {
+                var there = levels[i].renderers.Where(r => r != null).ToList();
+                foreach (var mesh in manifest.Moving.Where(g => i < g.Meshes.Count).Select(g => g.Meshes[i].Mesh).Append(manifest.Levels[i].Mesh).Distinct())
+                    if (there.All(r => r.name != mesh))
+                        report.Error($"level {i} does not have the mesh {mesh}");
+                KilnGeometry.CheckTriangles(there.Sum(Triangles), manifest.Levels[i].Triangles, report, $"level {i}");
+            }
+
+            foreach (var left in renderers.Where(r => levels.All(l => !l.renderers.Contains(r))))
+                report.Error($"{left.name} is in no level, so it would be drawn at every distance");
+        }
+
+        static int Triangles(Renderer renderer)
+        {
+            var mesh = MeshOf(renderer);
+            var count = 0L;
+            for (var part = 0; mesh != null && part < mesh.subMeshCount; part++)
+                if (mesh.GetTopology(part) == MeshTopology.Triangles)
+                    count += mesh.GetIndexCount(part) / 3;
+            return (int)count;
         }
 
         static Mesh MeshOf(Renderer renderer) => renderer is SkinnedMeshRenderer skinned

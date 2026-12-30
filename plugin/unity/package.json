@@ -1,6 +1,6 @@
 {
   "name": "com.blenderkiln.importer",
-  "version": "0.1.0",
+  "version": "3.1.0",
   "displayName": "Blender Kiln Importer",
   "description": "Turns a Blender Kiln game export (<name>_game.json with its FBX and textures) into a checked URP model, materials and prefab.",
   "unity": "6000.7",

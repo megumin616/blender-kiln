@@ -27,6 +27,7 @@
 **Parts:** `SM_WoodenChair_Leg_01`, `SM_WoodenChair_Seat`
 **Variants:** `SM_WoodenChair_01`, `SM_WoodenChair_02`
 **LODs:** `SM_WoodenChair_LOD0`, `SM_WoodenChair_LOD1`
+**Parts that move, in an order's FBX** (`orders.md` § 8): `SM_WindFan__m1`, `SM_WindFan__m1_LOD0`: two underscores before the group's id, which is not PascalCase
 
 **Rules:**
 - PascalCase always

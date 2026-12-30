@@ -45,11 +45,13 @@ PF_Chair.prefab          Visual (the model) + Collision/COL_Chair (a box)
 
 Before it reports success, the importer measures the imported model and compares it with the manifest: size and axes (the lowest and highest point), triangles, material names, normals and the direction of the faces.
 
+**Parts that move.** A manifest with `moving` has a mesh of its own for every group of parts that moves, at every level of detail: `SM_Chair__m1_LOD0`. Unity puts the still and the moving meshes of a level into one LODGroup by their names, so they switch together. The importer checks that: one LODGroup, every mesh of the manifest at its level, and the triangles of each. It adds no movement; whoever places the model moves the meshes.
+
 **Import again** after a change in Blender: the files are updated in place, so scenes keep their links. Settings from the manifest are set again; other changes made by hand to the material or prefab stay. An import that reports an error leaves every file as it was, and a first import leaves nothing behind. For this it keeps copies in `Library/KilnBackup` while it runs. If a file cannot be put back, the error names it and the copies stay there. A file that Kiln did not make is never overwritten.
 
 ## Not in this version
 
-Rigs, animation, LODs, HDRP and vertex colours in the material. The importer warns when a model has animation or vertex colours. The collider is always one box.
+Rigs, animation, switch points for LODs (the ones Unity gives stay), HDRP and vertex colours in the material. The importer warns when a model has animation or vertex colours. The collider is always one box.
 
 ## Tests
 
