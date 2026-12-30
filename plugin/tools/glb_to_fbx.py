@@ -16,6 +16,7 @@ from the vertices its faces use, in Blender's axes and metres, a rig in its rest
     STRAY d            the farthest a vertex of the GLB is from the FBX's nearest one
     TRIS n             the GLB's triangles, as exported
     LODS [...]         JSON: {"level", "mesh", "triangles"} of each mesh <name>_LOD<n> in the FBX, only when it has some
+    MESHES [...]       JSON: {"mesh", "triangles", "bounds"} of each mesh in the FBX, its bounds as in BOUNDS
     MATERIALS [...]    JSON: {"index": in the GLB, "name": in the FBX} for those the faces use
     FBX <path>
 
@@ -53,15 +54,15 @@ def indexed(src: str, out: str) -> None:
     Path(out).write_bytes(b"glTF" + struct.pack("<II", 2, 20 + len(j) + len(rest)) + struct.pack("<I", len(j)) + b"JSON" + j + rest)
 
 
-def measure() -> tuple[np.ndarray, dict[str, int], dict[str, int | None]]:
-    """The scene's vertices that a face uses (world, metres), the triangles of each object, and
+def measure() -> tuple[dict[str, np.ndarray], dict[str, int], dict[str, int | None]]:
+    """The vertices that a face uses (world, metres) and the triangles of each object of the scene, and
     the materials of its faces: name -> index in the GLB."""
     for o in bpy.context.scene.objects:
         if o.type == "ARMATURE":
             o.data.pose_position = "REST"   # a clip's pose is not the model's size
     bpy.context.view_layer.update()
     dg = bpy.context.evaluated_depsgraph_get()
-    points, tris, mats = [], {}, {}
+    points, tris, mats = {}, {}, {}
     for o in bpy.context.scene.objects:
         if o.type != "MESH" or not o.visible_get():   # the importer's hidden bone shapes are not the model
             continue
@@ -75,7 +76,7 @@ def measure() -> tuple[np.ndarray, dict[str, int], dict[str, int | None]]:
             slot = np.empty(len(me.polygons), np.int32)
             me.polygons.foreach_get("material_index", slot)
             w = np.array(e.matrix_world, np.float64)
-            points.append(co.reshape(-1, 3)[np.unique(used)].astype(np.float64) @ w[:3, :3].T + w[:3, 3])
+            points[o.name] = co.reshape(-1, 3)[np.unique(used)].astype(np.float64) @ w[:3, :3].T + w[:3, 3]
             tris[o.name] = len(me.loops) - 2 * len(me.polygons)
             for s in np.unique(slot):
                 m = o.material_slots[s].material if s < len(o.material_slots) else None
@@ -84,13 +85,17 @@ def measure() -> tuple[np.ndarray, dict[str, int], dict[str, int | None]]:
         e.to_mesh_clear()
     if not points:
         raise ValueError("no visible mesh with faces")
-    return np.concatenate(points), tris, mats
+    return points, tris, mats
+
+
+def bounds(p: np.ndarray) -> list[float]:
+    return [round(float(x), 6) + 0.0 for x in (*p.min(axis=0), *p.max(axis=0))]
 
 
 def report(what: str, p: np.ndarray) -> None:
     lo, hi = p.min(axis=0), p.max(axis=0)
     print(f"DIMS {what}", *(round(float(x), 4) for x in hi - lo), flush=True)
-    print(f"BOUNDS {what}", *(round(float(x), 6) + 0.0 for x in (*lo, *hi)), flush=True)
+    print(f"BOUNDS {what}", *bounds(p), flush=True)
 
 
 def stray(a: np.ndarray, b: np.ndarray, most: int = 20000) -> float:
@@ -139,13 +144,15 @@ def main() -> None:
         tagged = str(Path(t) / Path(src).name)
         indexed(src, tagged)
         bpy.ops.import_scene.gltf(filepath=tagged)
-    glb, tris, mats = measure()
+    parts, tris, mats = measure()
+    glb = np.concatenate([*parts.values()])
     report("glb", glb)
     export(out, embed)
     # A clean file, not a clean scene: a material still there would rename the FBX's.
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.fbx(filepath=out)
-    fbx, there, _ = measure()
+    parts, there, _ = measure()
+    fbx = np.concatenate([*parts.values()])
     report("fbx", fbx)
     # Read in the file's bytes: Blender's importer shortens a long name.
     data = Path(out).read_bytes()
@@ -157,6 +164,7 @@ def main() -> None:
     lods = sorted((int(m[1]), n) for n in there if (m := re.search(r"_LOD(\d+)$", n)))
     if lods:
         print("LODS", json.dumps([{"level": i, "mesh": n, "triangles": there[n]} for i, n in lods]), flush=True)
+    print("MESHES", json.dumps([{"mesh": n, "triangles": there[n], "bounds": bounds(p)} for n, p in parts.items()]), flush=True)
     print("MATERIALS", json.dumps([{"index": i, "name": n} for n, i in mats.items()]), flush=True)
     print(f"FBX {out}", flush=True)
 

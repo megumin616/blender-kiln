@@ -4,6 +4,7 @@
         --name station_bench --materials DIR [--tolerance 0.004] [--target N] [--keep-waves]
     ... -- export MODEL.blend OUT --name station_bench --draft DRAFT.glb     a blend a person changed
     ... --whole                                     either of the two, when tools/sizes.py follows
+    ... --moving moving.json                        either of the two: the groups of parts that move
     ... -- pictures BEFORE.glb AFTER.glb OUT --views views.json             the same cameras, twice
 
 tools/order.py runs these; the order itself is references/orders.md. `make` changes the draft in four
@@ -18,6 +19,7 @@ steps, and none of them moves a surface further than --tolerance (metres):
   from valley to crest. --keep-waves leaves them as they are.
 - **Hidden triangles.** One goes only when no ray from anywhere on it reaches the open, directly or
   by way of a surface that does: a room seen through a door stays, what is inside a post does not.
+  What only another group of --moving covers stays too, on both: it shows when that one moves.
 - **Fewer triangles.** Each loose piece is collapsed (Blender's Decimate) as far as the distance
   between the two surfaces allows, measured both ways on vertices, edges and faces, and brought back
   to its own outer size. A normal or a UV comes from the draft's surface at that place.
@@ -37,6 +39,7 @@ import sys
 import time
 from functools import lru_cache
 from pathlib import Path
+from types import SimpleNamespace
 
 import bmesh
 import bpy
@@ -144,6 +147,16 @@ class Draft:
         self.F = c / np.maximum(self.area * 2, 1e-20)[:, None]              # the flat normal
         size = np.linalg.norm(self.N, axis=-1, keepdims=True)
         self.N = np.where(size > 1e-6, self.N / np.maximum(size, 1e-20), self.F[:, None])
+
+
+def group_of(parts: list[tuple[str, str]], moving: list[dict]) -> np.ndarray:
+    """The group of each part: 0 stands still, 1 is the first of the order's `moving`, and so on."""
+    at = {name: k for k, m in enumerate(moving, 1) for name in m["parts"]}
+    return np.array([at.get(name, 0) for name, _ in parts], int)
+
+
+def read_moving(path: str | None) -> list[dict]:
+    return json.loads(Path(path).read_text(encoding="utf-8")) if path else []
 
 
 def weld(p: np.ndarray, grid: float = 5e-5) -> np.ndarray:
@@ -689,6 +702,15 @@ def hidden(d: Draft, closed: np.ndarray, clear: np.ndarray) -> np.ndarray:
     return ~np.array(seen).any(1)
 
 
+def hidden_apart(d: Draft, closed: np.ndarray, clear: np.ndarray, group: np.ndarray) -> np.ndarray:
+    """`hidden`, also with each group on its own: what another one covers can be seen once that one has moved."""
+    out = hidden(d, closed, clear)
+    for g in np.unique(group) if len(set(group.tolist())) > 1 else ():
+        i = group == g
+        out[i] &= hidden(SimpleNamespace(P=d.P[i], F=d.F[i], area=d.area[i]), closed[i], clear[i])
+    return out
+
+
 # ------------------------------------------------------------------ fewer triangles
 
 class Collapse:
@@ -943,9 +965,9 @@ def join(f: np.ndarray, nor: np.ndarray, uv: np.ndarray) -> None:
 
 # ------------------------------------------------------------------ make
 
-def needs_main(parts: list[tuple[str, str]]) -> None:
-    """The smallest size is the `main` parts alone."""
-    if not any(level == "main" for _, level in parts):
+def needs_main(parts: list[tuple[str, str]], moving: list[dict]) -> None:
+    """The smallest size is the `main` parts and all that moves."""
+    if not any(level == "main" for _, level in parts) and not group_of(parts, moving).all():
         raise ValueError(f"the model has no main part, so it would be gone from far away: "
                          f"{', '.join(f'{n} is {l}' for n, l in parts[:4])}{', ...' if len(parts) > 4 else ''}. "
                          "Make the part that carries its shape main (extras.level)")
@@ -955,9 +977,9 @@ def make(o) -> dict:
     began = time.time()
     draft, out = Path(o.source), Path(o.out)
     out.mkdir(parents=True, exist_ok=True)
-    d = Draft(draft)
+    d, moving = Draft(draft), read_moving(o.moving)
     if o.whole:
-        needs_main(d.parts)
+        needs_main(d.parts, moving)
     size = lambda p: (p.reshape(-1, 3).min(0), p.reshape(-1, 3).max(0))
     before_box = size(d.P)
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -1010,7 +1032,7 @@ def make(o) -> dict:
                                         "waves": [w["length"], w["height"]]}
 
     clear = np.array([mats.clear(e) for e in entries])[d.M2]
-    gone = hidden(d, closed, clear) | ~whole
+    gone = hidden_apart(d, closed, clear, group_of(d.parts, moving)[d.K]) | ~whole
 
     # each piece on its own; the same shape twice is worked out once
     collapse, done, far = Collapse(), {}, 0.0
@@ -1198,9 +1220,9 @@ def export(o) -> dict:
     for ob in [x for x in bpy.data.objects if x.hide_render or x.type == "CAMERA"]:
         bpy.data.objects.remove(ob)
     write_files(out, o.name, blend=False)
-    got = Draft(out / f"{o.name}_original.glb")
+    got, moving = Draft(out / f"{o.name}_original.glb"), read_moving(o.moving)
     if o.whole:
-        needs_main(got.parts)
+        needs_main(got.parts, moving)
     size = max(0.02, float(np.ptp(d.P.reshape(-1, 3), axis=0).max()) / 60)
     a = farthest(samples(got.P, size, 8), d.P, tree_of(d.P), o.tolerance, stop=False)
     names = lambda x: sorted(x.g["materials"][i]["name"] for i in np.unique(x.M) if i >= 0)
@@ -1341,6 +1363,7 @@ def main() -> None:
         p.add_argument("--keep-waves", action="store_true")
         p.add_argument("--draft")
         p.add_argument("--whole", action="store_true", help="the model gets more sizes: leave what tools/sizes.py starts from")
+        p.add_argument("--moving", help="a JSON file: the groups of parts that move, as in the order")
     p = sub.add_parser("pictures")
     p.add_argument("source")
     p.add_argument("after")

@@ -21,6 +21,9 @@ An order with `lods` gets its model in that many sizes, each within its limit of
 (tools/sizes.py). A limit that cannot be met does not stop the run: the result, the log and the line
 printed say which one, and by how much.
 
+An order with `moving` gets each group of parts that moves as a mesh of its own, at every size, with
+nothing missing behind it. What moves, and how, is not Kiln's to know: no origin moves, no animation is made.
+
 Prints one line. `FAILED <reason>` and exit 1 when it did not work.
 """
 from __future__ import annotations
@@ -165,6 +168,55 @@ def limits(o: dict) -> list[dict]:
     return want
 
 
+def parts_of(glb: Path) -> list[str]:
+    """The names of a draft's parts, read as master.py's Draft does: `extras.part`, else the node's name."""
+    try:
+        g = glb_json(glb)
+        out, todo = [], [(i, None) for i in g["scenes"][g.get("scene", 0)].get("nodes", [])]
+        while todo:
+            i, part = todo.pop(0)
+            n = g["nodes"][i]
+            part = (n.get("extras") or {}).get("part") or part
+            todo += [(c, part) for c in n.get("children", [])]
+            if "mesh" in n:
+                out.append(str(part or n.get("name") or f"node_{i}"))
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, struct.error) as e:
+        raise RuntimeError(f"the draft {glb.name} is not a readable GLB") from e
+    return list(dict.fromkeys(out))
+
+
+def movers(o: dict, draft: Path) -> list[dict]:
+    """The groups of parts that move, as the order has them; none in an order that says nothing of them."""
+    want = o.get("moving")
+    if want is None or want == []:
+        return []
+    if not (isinstance(want, list) and all(isinstance(m, dict) and isinstance(m.get("id"), str) and re.fullmatch(r"[a-z0-9_]{1,40}", m["id"])
+                                           and isinstance(m.get("parts"), list) and all(isinstance(p, str) for p in m["parts"]) for m in want)):
+        raise RuntimeError("the order's moving cannot be read: each group needs an id (a-z, 0-9 and _, at most 40) and a list of parts")
+    there, whose = parts_of(draft), {}
+    for k, m in enumerate(want):
+        if m["id"] in [x["id"] for x in want[:k]]:
+            raise RuntimeError(f"the order's moving has the id {m['id']} twice")
+        if not m["parts"]:
+            raise RuntimeError(f"the group {m['id']} of the order's moving has no parts")
+        for p in m["parts"]:
+            if p not in there:
+                raise RuntimeError(f"the group {m['id']} of the order's moving names a part the draft does not have: {p}. It has {', '.join(there)}")
+            if whose.setdefault(p, m["id"]) != m["id"]:
+                raise RuntimeError(f"the part {p} is in two groups of the order's moving, {whose[p]} and {m['id']}: it can be in one only")
+    return [{"id": m["id"], "parts": list(dict.fromkeys(m["parts"]))} for m in want]
+
+
+def uncovered(was: list[dict], moving: list[dict], parts: list[str]) -> list[str]:
+    """For a blend changed by hand: the parts that move apart now, and stood still or moved together when the blend
+    was made. What one of them covered of another was hidden then, and is not in the blend."""
+    old, new = ({p: m["id"] for m in x for p in m["parts"]} for x in (was, moving))
+    together: dict = {}
+    for p in parts:
+        together.setdefault(old.get(p), {}).setdefault(new.get(p), []).append(p)
+    return sorted(p for x in together.values() if len(x) > 1 for group, names in x.items() if group for p in names)
+
+
 def wrong(lods: list[dict]) -> list[str]:
     """What sizes.py has to say against each size: over its limit, or a shape that is inside out."""
     return [x["why"] for x in lods if x.get("why")]
@@ -230,10 +282,12 @@ def run(order: Order, given: str | None) -> str:
         o.pop("tries", None)
         o["state"], o["round"], o["result"] = "review", o.get("round", 0) + 1, made
         lods = made.get("lods", [])
-        order.note("made", "kiln", **({"note": "; ".join(wrong(lods))} if wrong(lods) else {}))
+        holes = made.get("holes", "")
+        why = wrong(lods) + [holes] * bool(holes)
+        order.note("made", "kiln", **({"note": "; ".join(why)} if why else {}))
         order.save()
         count = " / ".join(str(x["triangles"]) for x in lods) or made["triangles"]
-        return f"{name}: {made['before']} -> {count} triangles, waits for a look" + "".join(f". {w}" for w in told(lods))
+        return f"{name}: {made['before']} -> {count} triangles, waits for a look" + "".join(f". {w}" for w in told(lods) + [holes] * bool(holes))
     except Gone:
         raise RuntimeError("stopped: the order was taken back or sent again")
     except (Exception, KeyboardInterrupt) as e:
@@ -262,32 +316,51 @@ def make(order: Order, out: Path, given: str | None, by_hand: bool) -> dict:
     blender = find_blender(given)
     if not blender:
         raise RuntimeError("Blender not found (install it, or set $BLENDER)")
-    want = limits(o)
+    want, moving = limits(o), movers(o, draft)
     was = sha1(blend) if blend.is_file() else ""
     out.mkdir(parents=True)
     script = lambda f: [blender, "-b", "--factory-startup", "--python-exit-code", "1", "--python", HERE / f, "--"]
     tool = script("master.py")
     with_ = ["--name", name, "--materials", library, "--tolerance", TOLERANCE.get(o.get("quality"), TOLERANCE["normal"]),
              *(["--whole"] if want else [])]
+    groups = ["--moving", out / "moving.json"] if moving else []
+    if moving:
+        (out / "moving.json").write_text(json.dumps(moving), encoding="utf-8")
+    faces = moving                                          # the groups that no hidden triangle was taken from for another's sake
+    if by_hand:
+        try:
+            former = get(d / "master.json")
+        except (OSError, ValueError):
+            former = {}
+        faces = former.get("moving", [])
+    apart = uncovered(faces, moving, parts_of(draft)) if by_hand and moving else []
+    holes = apart and (f"{', '.join(apart)} did not move on their own when {blend.name} was made: what they cover was taken out "
+                       "then, so look for holes behind them, or start again from the draft") or ""
 
     if by_hand:
-        master = call([*tool, "export", blend, out, *with_, "--draft", draft], "RESULT ", "master.py")
+        master = call([*tool, "export", blend, out, *with_, *groups, "--draft", draft], "RESULT ", "master.py")
+        shown = {r["part"] for r in former.get("parts", []) if r.get("after")} - {r["part"] for r in master["parts"]}
+        lost = [p for m in moving for p in m["parts"] if p in shown]
+        if lost:                                            # not one that was hidden from the start: that has no mesh in the blend
+            raise RuntimeError(f"{blend.name} has no part {', '.join(lost[:3])} any more, and the order moves it. Give its mesh that part back "
+                               "(Object Properties > Custom Properties), or take the part out of the motion")
     else:
-        master = call([*tool, "make", draft, out, *with_, "--target", o.get("target") or 0,
+        master = call([*tool, "make", draft, out, *with_, *groups, "--target", o.get("target") or 0,
                        *(["--keep-waves"] if o.get("keepWaves") else [])], "RESULT ", "master.py")
 
-    lods, whole = [], out / f"{name}_original.glb"
+    lods, theirs, whole = [], [], out / f"{name}_original.glb"
     master_glb = seen = whole.read_bytes()
-    if want:
+    if want or moving:
         order.mine()
         (out / "lods.json").write_text(json.dumps(want), encoding="utf-8")
-        lods = call([*script("sizes.py"), out, "--name", name, "--materials", library, "--lods", out / "lods.json"], "RESULT ", "sizes.py")["lods"]
+        sizes = call([*script("sizes.py"), out, "--name", name, "--materials", library, "--lods", out / "lods.json", *groups], "RESULT ", "sizes.py")
+        lods, theirs = sizes["lods"], sizes.get("moving", [])
         seen = (out / f"{name}_sizes.glb").read_bytes()     # the web GLB, the blend and the pictures keep LOD0 only
 
     order.step(2)
     whole.write_bytes(turned(seen))                   # for Unity only: the GLBs, the blend and the pictures keep the draft's axes
     try:
-        said = call([sys.executable, HERE / "export_outputs.py", out, "game", "--no-embed", "--blender", blender], '{"ok"', "export_outputs.py")
+        said = call([sys.executable, HERE / "export_outputs.py", out, "game", "--no-embed", *groups, "--blender", blender], '{"ok"', "export_outputs.py")
     finally:
         whole.write_bytes(master_glb)
     if not said["ok"]:
@@ -319,6 +392,11 @@ def make(order: Order, out: Path, given: str | None, by_hand: bool) -> dict:
         counts = [n for *_, n in there]
         if min(counts) < 1 or counts != sorted(counts, reverse=True):
             raise RuntimeError(f"a size is empty or heavier than the one before: {' / '.join(map(str, counts))} triangles")
+    if [{k: m[k] for k in ("id", "meshes")} for m in unity.get("moving", [])] != theirs or [m["id"] for m in theirs] != [m["id"] for m in moving]:
+        raise RuntimeError("the FBX does not hold the meshes that were made for the parts that move: "
+                           + (", ".join(f"{x['mesh']} {x['triangles']}" for m in unity.get("moving", []) for x in m["meshes"]) or "none"))
+    if any(x["triangles"] < 1 for m in theirs for x in m["meshes"]):
+        raise RuntimeError("a mesh of the parts that move is empty")
     lost = [f for f in [f for p in pictures for f in (p["before"], p["after"])] + [f for x in lods for f in (x["picture"], x["far"]["picture"])]
             if not (out / f).is_file()]
     if lost:
@@ -327,9 +405,11 @@ def make(order: Order, out: Path, given: str | None, by_hand: bool) -> dict:
     master["blend"] = was if by_hand else sha1(out / f"{name}.blend")
     if want:
         master["lods"] = lods
+    if faces:
+        master["moving"] = faces
     master["seconds"] = round(time.time() - began, 1)
     (out / "master.json").write_text(json.dumps(master, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-    write_log(order, out, master, unity, by_hand, aside)
+    write_log(order, out, master, unity, by_hand, aside, holes)
     clean(d, out)
 
     order.mine()
@@ -346,7 +426,7 @@ def make(order: Order, out: Path, given: str | None, by_hand: bool) -> dict:
             "textures": sum(f.is_file() for f in (d / "game" / "Textures").glob("*")),
             "moved": master["farthest"], "byHand": by_hand,
             "waves": [{"part": p["part"], "length": p["waves"][0], "height": p["waves"][1]} for p in master["parts"] if p.get("waves")],
-            "pictures": pictures, **({"lods": lods} if want else {})}
+            "pictures": pictures, **({"lods": lods} if want else {}), **({"holes": holes} if holes else {})}
 
 
 def turned(glb: bytes) -> bytes:
@@ -435,7 +515,7 @@ def back_in_place(d: Path, old: Path) -> None:
             patient(os.replace, f, d / f.name)
 
 
-def write_log(order: Order, out: Path, master: dict, unity: dict, by_hand: bool, aside: str) -> None:
+def write_log(order: Order, out: Path, master: dict, unity: dict, by_hand: bool, aside: str, holes: str) -> None:
     """references/log-format.md. tools/export_outputs.py wrote its own lines already."""
     o, name, f = order.o, order.id, out / f"{order.id}_log.md"
     outputs, there = f.read_text(encoding="utf-8"), order.dir / f.name
@@ -463,7 +543,10 @@ def write_log(order: Order, out: Path, master: dict, unity: dict, by_hand: bool,
             how.append(f"{o['target']} triangles were asked for; fewer than {master['after']} would move a surface further than allowed")
     for x in master.get("lods", []):
         how.append(f"LOD{x['level']}: {x['triangles']} triangles (limit {x['limit'] or 'none'}), {x['mesh']}, outline within {x['moved'] * 1000:.0f} mm")
-    how += told(master.get("lods", []))
+    for m in unity.get("moving", []):
+        how.append(f"moves on its own: {m['id']} ({', '.join(m['parts'])}), {' / '.join(str(x['triangles']) for x in m['meshes'])} triangles in "
+                   f"{m['meshes'][0]['mesh']}{' and the sizes after it' * (len(m['meshes']) > 1)}, part of the counts above")
+    how += told(master.get("lods", [])) + [holes] * bool(holes)
     if aside:
         how.append(f"the blend changed by hand is kept as {aside}; this round starts from the draft again")
     lines = [f"## Pipeline, round {o.get('round', 0) + 1} ({time.strftime('%Y-%m-%d')})", *(f"- {h}" for h in how), "",

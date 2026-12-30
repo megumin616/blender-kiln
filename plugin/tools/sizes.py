@@ -1,7 +1,7 @@
 """Three sizes (LOD0, LOD1, LOD2) of a map piece, from what master.py left. In Blender, headless.
 
     blender -b --factory-startup --python-exit-code 1 --python tools/sizes.py -- OUT \\
-        --name station_bench --materials DIR --lods lods.json
+        --name station_bench --materials DIR --lods lods.json [--moving moving.json]
 
 tools/order.py runs this when an order brings `lods`: [{"level": 0, "limit": 2500, "screenHeight": 0.3}, ...]
 (references/orders.md). LOD0 is the master, triangle for triangle. LOD1 is its `main` and `part`, LOD2 its
@@ -20,9 +20,17 @@ tools/order.py runs this when an order brings `lods`: [{"level": 0, "limit": 250
 - A size still over its limit becomes one box, when all of it looks like one (`whole_box`).
 - Closed shapes that look inward are counted (`inside_out`): Unity draws no back faces, nor do the pictures.
 
-Writes OUT/<name>_sizes.glb (meshes SM_<Name>_LOD0.. with the master's own materials) for the game export,
-OUT/review/lod<N>.jpg (one camera for all) and lod<N>_far.jpg (as large as Unity shows it); prints one JSON
-line, or `FAILED <reason>`, exit 1.
+Parts that move (`moving` of the order) are meshes of their own, one a group and size, and in every size whatever
+their level is. Nothing goes across two groups: no shape stands for pieces of both, none is left out because it lies
+near the other, and none is hidden by it. The limit, the one distance and the pictures are for all of them together.
+No mesh is heavier than its own one at the size before. A size starts from solids with their hidden sides, which LOD0
+does without, so with room under the limit a group could be: then it keeps the triangles of the size before.
+All points stay in the model's axes. An order with `moving` and no `lods` comes here too: then only the meshes of the
+groups are made, of the master as it is, and there are no pictures.
+
+Writes OUT/<name>_sizes.glb (meshes SM_<Name>_LOD0.. and SM_<Name>__<group>_LOD0.. with the master's own materials)
+for the game export, OUT/review/lod<N>.jpg (one camera for all) and lod<N>_far.jpg (as large as Unity shows it);
+prints one JSON line, or `FAILED <reason>`, exit 1.
 """
 from __future__ import annotations
 
@@ -43,8 +51,8 @@ from mathutils.bvhtree import BVHTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from game_textures import read_glb                                         # noqa: E402
-from master import (GAP, HIGH, WIDE, Collapse, Draft, camel, cells, dress, flat_faces, hidden, join, lab, local,   # noqa: E402
-                    loose, samples, solid, srgb, stage, views, volume, weld)
+from master import (GAP, HIGH, WIDE, Collapse, Draft, camel, cells, dress, flat_faces, group_of, hidden_apart, join, lab,   # noqa: E402
+                    local, loose, read_moving, samples, solid, srgb, stage, views, volume, weld)
 
 KEPT = (("main", "part", "detail"), ("main", "part"), ("main",))            # the part levels of each size
 SCREEN = 1080              # the picture height the pixels below are of
@@ -60,11 +68,11 @@ FEWEST = 8                 # triangles of a collapsed closed piece: below that a
 
 
 class Body:
-    """Triangles with what `dress` and `hidden` read of a Draft."""
+    """Triangles with what `dress` and `hidden` read of a Draft. `group`: that of each part; G: of each triangle."""
 
-    def __init__(self, P, N, U, M, K, parts, names):
+    def __init__(self, P, N, U, M, K, parts, names, group):
         self.P, self.N, self.U, self.M, self.K, self.parts, self.names = P, N, U, M.astype(int), K.astype(int), parts, names
-        self.M2 = self.M
+        self.M2, self.group, self.G = self.M, group, group[self.K]
         Draft.normals(self)
 
     def other(self, a: int, b: int) -> float:
@@ -73,7 +81,16 @@ class Body:
         return 0.0 if a == b else 1.0 if x is None or y is None else min(1.0, float(np.linalg.norm(x - y)) / 30)
 
     def only(self, keep: np.ndarray) -> "Body":
-        return Body(*(a[keep] for a in (self.P, self.N, self.U, self.M, self.K)), self.parts, self.names)
+        return Body(*(a[keep] for a in (self.P, self.N, self.U, self.M, self.K)), self.parts, self.names, self.group)
+
+
+def kept(parts: list[tuple[str, str]], group: np.ndarray, level: int) -> np.ndarray:
+    """True for each part the size has: all that moves, and of the rest those of the size's levels. When the model's
+    `main` parts all move, what stands still keeps its next best, or they would move in the air."""
+    tags, still = KEPT[level], {l for (_, l), g in zip(parts, group) if not g}
+    if group.any() and still and not still & set(tags):
+        tags = ("part",) if "part" in still else tuple(still)
+    return np.array([bool(g) or l in tags for (_, l), g in zip(parts, group)])
 
 
 def apart(f: np.ndarray) -> np.ndarray:
@@ -431,10 +448,11 @@ def blocks(d: Body, pieces: list, most: float) -> list:
     return nodes
 
 
-def whole_box(d: Body, most: float) -> list | None:
-    """One closed box as large as all of it, where that is what it looks like: from each of three sides nothing is
-    seen past it, and it is nowhere further off than allowed. A colour or a groove may go."""
-    p, some = d.P[d.area > 1e-12], np.flatnonzero(d.area > 1e-12)
+def whole_box(d: Body, most: float, group: int = 0) -> list | None:
+    """One closed box as large as all of the group, where that is what it looks like: from each of three sides nothing
+    is seen past it, and it is nowhere further off than allowed. A colour or a groove may go."""
+    some = np.flatnonzero((d.area > 1e-12) & (d.G == group))
+    p = d.P[some]
     lo, hi = p.reshape(-1, 3).min(0), p.reshape(-1, 3).max(0)
     size, t = hi - lo, tree(p)
     if size.min() < 1e-3:
@@ -454,14 +472,16 @@ def whole_box(d: Body, most: float) -> list | None:
     return None if moved == math.inf else [(12, moved, c, BOX, True, some)]
 
 
-def lighter(d: Body, limit: int, free: float, most: float, close: bool = False) -> tuple[list, float]:
-    """The shapes of a size, and how far its surface moved. `close`: it is also seen by one who stands on it."""
+def lighter(d: Body, limit: int, free: float, most: float, before: dict[int, int], close: bool = False) -> tuple[list, float, set[int]]:
+    """The shapes of a size, how far its surface moved, and the groups that would be heavier than `before`, the triangles
+    of each at the size before: those stay as they were there, count as that many, and have no shapes here.
+    `close`: it is also seen by one who stands on it."""
     clear = np.array([n in d.clear for n in d.names])[d.M]
     pieces = groups(d, close)
     closed = np.zeros(len(d.P), bool)
     for ids, _, f in pieces:
         closed[ids] = solid(d.P[ids], f)
-    unseen = hidden(d, closed, clear)
+    unseen = hidden_apart(d, closed, clear, d.G)
     collapse, done = Collapse(), {}
     pieces = [p for p in pieces if not unseen[p[0]].all()]
     near = nearness(d, pieces) if close else [0] * len(pieces)
@@ -469,15 +489,25 @@ def lighter(d: Body, limit: int, free: float, most: float, close: bool = False) 
     collapse.close()
     if not pieces:
         raise ValueError("nothing of it can be seen")
-    left_out(d, pieces, most)
-    nodes = blocks(d, pieces, most)
+    nodes, of = [], []                                      # `of`: the group of each node
+    for g in np.unique(d.G).tolist():                       # the largest piece of each group is never left out
+        mine = [p for p in pieces if d.G[p.ids[0]] == g]
+        left_out(d, mine, most)
+        nodes += blocks(d, mine, most)
+        of += [g] * (len(nodes) - len(of))
     free, last = min(free, most), most * max(n.near for n in nodes)
     steps = [t for t in np.geomspace(1e-4, last, 90).tolist() if t > free] or [last]
-    count = lambda got: sum(s[0] for s in got)
+
+    def heavy(got: list) -> dict[int, int]:
+        out = dict.fromkeys(of, 0)
+        for g, shapes in zip(of, got):
+            out[g] += sum(s[0] for s in shapes)
+        return out
+    count = lambda got: sum(min(n, before.get(g, n)) for g, n in heavy(got).items())
     steps = [free, *steps]
     for k, t in enumerate(steps):
         got = [shape(n, t, free, most) for n in nodes]
-        if sum(map(count, got)) <= limit:
+        if count(got) <= limit:
             break
     at = [k] * len(nodes)                                   # what is left of the limit goes where the surface moved most
     off = lambda i: max([s[1] for s in got[i]] + [p.gone for p in nodes[i].leaves if p.gone <= within(p, steps[at[i]], free, most)])
@@ -489,12 +519,13 @@ def lighter(d: Body, limit: int, free: float, most: float, close: bool = False) 
             continue
         at[i] -= 1
         better = shape(nodes[i], steps[at[i]], free, most)
-        if sum(map(count, got)) - count(got[i]) + count(better) > limit:
+        if count([*got[:i], better, *got[i + 1:]]) > limit:
             at[i] += 1
             todo.discard(i)
         else:
             got[i] = better
-    return [s for g in got for s in g], max(map(off, range(len(nodes))))
+    same = {g for g, n in heavy(got).items() if n > before.get(g, n)}
+    return [s for g, x in zip(of, got) if g not in same for s in x], max((off(i) for i, g in enumerate(of) if g not in same), default=0.0), same
 
 
 def coat(d: Body, ids: np.ndarray, v: np.ndarray):
@@ -529,7 +560,7 @@ def coat(d: Body, ids: np.ndarray, v: np.ndarray):
 
 
 def drawn(d: Body, got: list, moved: float) -> list:
-    """[(corners, normals, UVs, materials)] of the shapes."""
+    """[corners, normals, UVs, materials, groups] of the shapes."""
     out, none = [], np.zeros(len(d.P), bool)
     for n, _, v, f, is_box, ids in got:
         if is_box:
@@ -539,22 +570,24 @@ def drawn(d: Body, got: list, moved: float) -> list:
         else:
             _, nor, uv, mat = dress(d, ids, none, v, f, max(moved, 0.002))
             join(f, nor, uv)
-        out.append((v[f], nor, uv, mat))
+        out.append((v[f], nor, uv, mat, np.full(len(f), d.G[ids[0]])))
     return [np.concatenate(x) for x in zip(*out)]
 
 
-def distinct(P, N, U, M) -> list:
-    """Without the triangles an importer leaves out: those with a corner twice, and the second of two alike."""
-    row = np.concatenate([P, N, U, np.broadcast_to(M[:, None, None], (*P.shape[:2], 1))], 2).reshape(-1, 9)
+def distinct(P, N, U, M, G) -> list:
+    """Without the triangles an importer leaves out: those with a corner twice, and the second of two alike in a mesh."""
+    row = np.concatenate([P, N, U, *(np.broadcast_to(x[:, None, None], (*P.shape[:2], 1)) for x in (M, G))], 2).reshape(-1, 10)
     i = np.sort(np.unique(np.round(row, 5), axis=0, return_inverse=True)[1].reshape(-1, 3), axis=1)
     first = np.zeros(len(i), bool)
     first[np.unique(i, axis=0, return_index=True)[1]] = True
     keep = first & (i[:, 0] != i[:, 1]) & (i[:, 1] != i[:, 2])
-    return [a[keep] for a in (P, N, U, M)]
+    return [a[keep] for a in (P, N, U, M, G)]
 
 
-def inside_out(P: np.ndarray) -> list[np.ndarray]:
+def inside_out(P: np.ndarray, G: np.ndarray) -> list[np.ndarray]:
     """The closed shapes that look inward, each as its triangles: Unity draws no back faces, so one sees into them."""
+    if len(there := np.unique(G)) > 1:                      # two groups that touch are two shapes
+        return [i[x] for i in (np.flatnonzero(G == g) for g in there) for x in inside_out(P[i], G[i])]
     f = weld(P.reshape(-1, 3)).reshape(-1, 3)
     ok = np.flatnonzero((f[:, 0] != f[:, 1]) & (f[:, 1] != f[:, 2]) & (f[:, 0] != f[:, 2]))
     if not len(ok):
@@ -573,7 +606,7 @@ def inside_out(P: np.ndarray) -> list[np.ndarray]:
 
 def closed_again(d: Body, keep: np.ndarray) -> Body:
     """For a blend a person changed: the hidden triangles are gone from it, so its pieces are open where
-    they stood on or in another. Such a hole is closed, or the piece could not be made simpler as a solid,
+    they stood on or in another of their group. Such a hole is closed, or the piece could not be made simpler as a solid,
     and would be seen through once the other one is left out. Any other hole is meant to be one."""
     more = []
     for ids, v, f in groups(d):
@@ -581,6 +614,7 @@ def closed_again(d: Body, keep: np.ndarray) -> Body:
             continue
         beside = (d.P.min(1) <= v.max(0) + 0.05).all(1) & (d.P.max(1) >= v.min(0) - 0.05).all(1)
         beside[ids] = False
+        beside &= d.G == d.G[ids[0]]
         if not beside.any():
             continue
         rest, outward = tree(d.P[beside]), d.F[beside]
@@ -640,7 +674,7 @@ def closed_again(d: Body, keep: np.ndarray) -> Body:
         side = np.eye(3)[np.argsort(np.abs(n[0]))[:2]]
         P.append(q), N.append(np.repeat(n[:, None], 3, 1)), U.append(q @ side.T)
         M.append(np.full(len(q), d.M[i])), K.append(np.full(len(q), d.K[i]))
-    return Body(*(np.concatenate(x) for x in (P, N, U, M, K)), d.parts, d.names)
+    return Body(*(np.concatenate(x) for x in (P, N, U, M, K)), d.parts, d.names, d.group)
 
 
 # ------------------------------------------------------------------ the file for the game export
@@ -680,6 +714,7 @@ class Glb:
 
     def save(self, path: Path, root: str, sizes: list[tuple[str, list[dict]]]) -> None:
         g, lamps = self.g, []
+        fits([name for name, _ in sizes])
         todo = [(i, np.eye(4)) for i in g["scenes"][g.get("scene", 0)].get("nodes", [])]
         while todo:
             i, m = todo.pop(0)
@@ -692,6 +727,31 @@ class Glb:
         nodes = [{"name": name, "mesh": i} for i, (name, _) in enumerate(sizes)] + lamps
         g["nodes"] = [{"name": root, "children": list(range(1, len(nodes) + 1))}, *nodes]
         g["scenes"], g["scene"] = [{"nodes": [0]}], 0
+        self.write(path)
+
+    def lift(self, path: Path, groups: list[tuple[str, set, list[dict]]]) -> None:
+        """The file as it is, but for the parts of each group: they become one mesh, (name, its parts, primitives)."""
+        g, gone = self.g, set().union(*(parts for _, parts, _ in groups))
+        fits([name for name, *_ in groups])
+        for n, _, part in nodes(g):
+            if "mesh" in n and part in gone:
+                del n["mesh"]
+                n["gone"] = not n.get("children")
+        stay = [i for i, n in enumerate(g["nodes"]) if not n.pop("gone", False)]
+        top = g["scenes"][g.get("scene", 0)]
+        for x, k in [(top, "nodes"), *((n, "children") for n in g["nodes"] if "children" in n)]:
+            x[k] = [stay.index(i) for i in x[k] if i in stay]
+        g["nodes"] = [g["nodes"][i] for i in stay]
+        first = g["nodes"][top["nodes"][0]] if len(top["nodes"]) == 1 else {"mesh": 0}
+        under = first.setdefault("children", []) if "mesh" not in first and np.abs(local(first) - np.eye(4)).max() < 1e-9 else top["nodes"]
+        for name, _, p in groups:
+            under.append(len(g["nodes"]))
+            g["nodes"].append({"name": name, "mesh": len(g["meshes"])})
+            g["meshes"].append({"name": name, "primitives": p})
+        self.write(path)
+
+    def write(self, path: Path) -> None:
+        g = self.g
         self.b += bytes(-len(self.b) % 4)
         g["buffers"] = [{"byteLength": len(self.b)}]
         j = json.dumps(g, ensure_ascii=False).encode()
@@ -700,26 +760,42 @@ class Glb:
                          + struct.pack("<I4s", len(self.b), b"BIN\0") + self.b)
 
 
-def master_mesh(glb: Glb, d: Draft) -> list[dict]:
-    """LOD0: the master's own primitives, when nothing between them and the root moves them."""
-    g, out = glb.g, []
-    todo = [(i, np.eye(4)) for i in g["scenes"][g.get("scene", 0)].get("nodes", [])]
+def fits(names: list[str]) -> None:
+    long = max(names, key=lambda n: len(n.encode()))
+    if bpy.app.version < (5, 0) and len(long.encode()) > 63:
+        raise ValueError(f"Blender {bpy.app.version_string.split()[0]} cuts a name after 63 letters, and {long} is longer. "
+                         "Give the group a shorter id, or use Blender 5")
+
+
+def nodes(g: dict) -> list[tuple[dict, np.ndarray, str]]:
+    """(node, where it stands in the model, its part), the part as Draft reads it."""
+    out, todo = [], [(i, np.eye(4), None) for i in g["scenes"][g.get("scene", 0)].get("nodes", [])]
     while todo:
-        i, m = todo.pop(0)
+        i, m, part = todo.pop(0)
         n = g["nodes"][i]
-        m = m @ local(n)
-        todo += [(c, m) for c in n.get("children", [])]
-        if "mesh" in n:
+        m, part = m @ local(n), (n.get("extras") or {}).get("part") or part
+        todo += [(c, m, part) for c in n.get("children", [])]
+        out.append((n, m, str(part or n.get("name") or f"node_{i}")))
+    return out
+
+
+def master_mesh(glb: Glb, d: Draft, at: np.ndarray, group: int) -> list[dict]:
+    """LOD0 of a group: the master's own primitives, when nothing between them and the root moves them.
+    `at`: the group of each part of `d`."""
+    out, mine = [], {name for (name, _), g in zip(d.parts, at) if g == group}
+    for n, m, part in nodes(glb.g):
+        if "mesh" in n and part in mine:
             if np.abs(m - np.eye(4)).max() > 1e-9:
-                return glb.mesh(d.P, d.N, d.U, d.M)
-            out += [p for p in g["meshes"][n["mesh"]]["primitives"] if p.get("mode", 4) == 4]
+                i = at[d.K] == group
+                return glb.mesh(d.P[i], d.N[i], d.U[i], d.M[i])
+            out += [p for p in glb.g["meshes"][n["mesh"]]["primitives"] if p.get("mode", 4) == 4]
     return out
 
 
 # ------------------------------------------------------------------ pictures
 
-def pictures(out: Path, glb: Path, d: Draft, made: list[dict], shown: list[float]) -> None:
-    """Each size from the same camera and as large, then as large as Unity shows it where it changes."""
+def pictures(out: Path, glb: Path, d: Draft, made: list[dict], shown: list[float], meshes: list[set]) -> None:
+    """Each size, still and moving, from the same camera and as large, then as large as Unity shows it where it changes."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.gltf(filepath=str(glb.resolve()))
     for ob in [x for x in bpy.data.objects if x.type in ("CAMERA", "LIGHT")]:
@@ -737,10 +813,10 @@ def pictures(out: Path, glb: Path, d: Draft, made: list[dict], shown: list[float
     half = math.tan(look["fov"] / 2) * HIGH / WIDE
     cam.rotation_euler, cam.data.angle, cam.data.clip_start = (to - at).to_track_quat("-Z", "Y").to_euler(), look["fov"], 0.01
     (out / "review").mkdir(exist_ok=True)
-    for x in made:
+    for x, mine in zip(made, meshes):
         for ob in sc.objects:
             if ob.type == "MESH":
-                ob.hide_render = ob.name != x["mesh"]
+                ob.hide_render = ob.name not in mine
         h = shown[max(0, x["level"] - 1)]
         far = max(size / (2 * h * half), (at - to).length)
         for f, away_ in (("picture", (at - to).length), ("far", far)):
@@ -758,10 +834,19 @@ def pictures(out: Path, glb: Path, d: Draft, made: list[dict], shown: list[float
 def make(o) -> dict:
     began = time.time()
     out = Path(o.out)
-    want = {int(x["level"]): x for x in json.loads(Path(o.lods).read_text(encoding="utf-8"))}
+    want = {int(x["level"]): x for x in (json.loads(Path(o.lods).read_text(encoding="utf-8")) if o.lods else [])}
     shown = [float(want[i].get("screenHeight") or SHOWN[i]) if i in want else SHOWN[i] for i in (0, 1)]
     src = out / f"{o.name}_original.glb"
-    d, glb = Draft(src), Glb(src)
+    d, glb, moving = Draft(src), Glb(src), read_moving(o.moving)
+    at, root = group_of(d.parts, moving), camel(o.name)
+    mesh = lambda g, end="": f"SM_{root}{'__' + moving[g - 1]['id'] if g else ''}{end}"
+    empty = [m["id"] for k, m in enumerate(moving, 1) if not (at[d.K] == k).any()]
+    if empty:
+        raise ValueError(f"nothing is left of the group {empty[0]}: {', '.join(moving[[m['id'] for m in moving].index(empty[0])]['parts'])}")
+    if not want:
+        glb.lift(out / f"{o.name}_sizes.glb", [(mesh(k), set(m["parts"]), master_mesh(glb, d, at, k)) for k, m in enumerate(moving, 1)])
+        return {"lods": [], "moving": [{"id": m["id"], "meshes": [{"level": 0, "mesh": mesh(k), "triangles": int((at[d.K] == k).sum())}]}
+                                       for k, m in enumerate(moving, 1)], "seconds": round(time.time() - began, 1)}
     names = [m.get("name", "") for m in glb.g.get("materials", [])]
     textured = lambda m: "baseColorTexture" in m.get("pbrMetallicRoughness", {})
     clear = {m.get("name") for m in glb.g.get("materials", []) if m.get("alphaMode", "OPAQUE") != "OPAQUE" or "KHR_materials_transmission" in m.get("extensions", {})}
@@ -774,20 +859,23 @@ def make(o) -> dict:
         z = np.load(out / "whole.npz")
         there = z["names"].tolist()                         # a material only hidden triangles had is not in the file
         m = np.array([names.index(n) if n in names else 0 for n in there])[z["M"]]
-        whole, made_here = Body(z["P"], z["N"], z["U"], m, z["K"], [tuple(x) for x in z["parts"].tolist()], names), True
+        parts = [tuple(x) for x in z["parts"].tolist()]
+        whole, made_here = Body(z["P"], z["N"], z["U"], m, z["K"], parts, names, group_of(parts, moving)), True
     else:
-        whole, made_here = Body(d.P, d.N, d.U, d.M, d.K, d.parts, names), False
+        whole, made_here = Body(d.P, d.N, d.U, d.M, d.K, d.parts, names, at), False
     size = float(np.ptp(d.P.reshape(-1, 3), axis=0).max())
-    root, k = camel(o.name), np.array([l in KEPT[1] for _, l in d.parts])[d.K]
-    last = d.P[k], d.N[k], d.U[k], d.M[k]
+    k, G = kept(d.parts, at, 1)[d.K], at[d.K]
+    last = d.P[k], d.N[k], d.U[k], d.M[k], G[k]
     edge = d.P.reshape(-1, 3).min(0), d.P.reshape(-1, 3).max(0)
-    sizes = [(f"SM_{root}_LOD0", master_mesh(glb, d))]
+    each = np.unique(G).tolist()                            # 0, what stands still, comes first when there is some
+    sizes = [(mesh(g, "_LOD0"), master_mesh(glb, d, at, g)) for g in each]
+    counts = [{g: int((G == g).sum()) for g in each}]
     made = [{"level": 0, "mesh": sizes[0][0], "limit": want[0]["limit"] if 0 in want else None, "triangles": len(d.P), "moved": 0.0}]
     place = lambda p: {tuple(x) for x in np.round(p.mean(1), 3).tolist()}
     there = place(d.P)                                      # LOD0 has holes where nobody looks: its shapes are whole in the other file
-    wrong = {0: [whole.P[i] for i in inside_out(whole.P) if place(whole.P[i]) & there]}
+    wrong = {0: [whole.P[i] for i in inside_out(whole.P, whole.G) if place(whole.P[i]) & there]}
     for level in sorted(x for x in want if x):
-        keep = np.array([l in KEPT[level] for _, l in whole.parts])[whole.K]
+        keep = kept(whole.parts, whole.group, level)[whole.K]
         if not keep.any():
             raise ValueError(f"LOD{level} would be empty: the model has no part of the level {' or '.join(KEPT[level])}")
         body = whole.only(keep) if made_here else closed_again(whole, keep)
@@ -795,21 +883,33 @@ def make(o) -> dict:
         pixel = size / (shown[level - 1] * SCREEN)
         limit = min(int(want[level]["limit"]), made[-1]["triangles"])       # never heavier than the size before
         free = FREE * pixel
-        got, moved = lighter(body, limit, min(free, CLOSE), min(MOST * pixel, LOOSE), True) if level == 1 else lighter(body, limit, free, MOST * pixel)
-        if level == 1 and sum(s[0] for s in got) > limit:   # then only as good as from afar
-            got, moved = lighter(body, limit, free, MOST * pixel)
-        if sum(s[0] for s in got) > max(limit, 12) and (one := whole_box(body, MOST * pixel)):
-            got, moved = one, one[0][1]
-        P, N, U, M = drawn(body, got, moved)
+        before = counts[-1] if moving else {}               # one mesh alone: the limit is enough
+        weigh = lambda: {g: before[g] if g in same else sum(s[0] for s in got if body.G[s[5][0]] == g) for g in each}
+        got, moved, same = lighter(body, limit, min(free, CLOSE), min(MOST * pixel, LOOSE), before, True) if level == 1 else lighter(body, limit, free, MOST * pixel, before)
+        if level == 1 and sum(weigh().values()) > limit:    # then only as good as from afar
+            got, moved, same = lighter(body, limit, free, MOST * pixel, before)
+        heavy = weigh()
+        for g in sorted(each, key=lambda g: -heavy[g]):     # still over the limit: a group that looks like a box is one
+            if sum(heavy.values()) > limit and heavy[g] > 12 and (one := whole_box(body, MOST * pixel, g)):
+                rest = [s for s in got if body.G[s[5][0]] != g]
+                got, moved, heavy[g] = rest + one, max(one[0][1], moved if rest else 0), 12
+                same.discard(g)
+        there = [drawn(body, got, moved)] if got else []
+        if same:                                            # it has all that its group has here, and lacks only what nobody sees
+            i = np.isin(last[4], list(same))
+            there, moved = [*there, [a[i] for a in last]], max(moved, made[-1]["moved"])
+        P, N, U, M, G = (np.concatenate(x) for x in zip(*there))
         if len(P) > made[-1]["triangles"] or level == 1 and k.all() and moved > CLOSE and len(last[0]) <= limit:
             # never heavier than the size before, nor further off when that one, which lacks no part, fits: it does for both
-            (P, N, U, M), moved = last, made[-1]["moved"]
+            (P, N, U, M, G), moved = last, made[-1]["moved"]
         P = np.clip(P, *edge)                               # a box round a slanted piece may stick out: the model stays as large
-        P, N, U, M = distinct(P, N, U, M)
-        last = P, N, U, M
-        wrong[level] = [P[i] for i in inside_out(P)]
-        sizes.append((f"SM_{root}_LOD{level}", glb.mesh(P, N, U, M)))
-        made.append({"level": level, "mesh": sizes[-1][0], "limit": int(want[level]["limit"]), "triangles": len(P), "moved": round(moved, 4)})
+        P, N, U, M, G = last = distinct(P, N, U, M, G)
+        wrong[level] = [P[i] for i in inside_out(P, G)]
+        counts.append({g: int((G == g).sum()) for g in each})
+        if min(counts[-1].values()) < 1:
+            raise ValueError(f"{mesh(next(g for g in each if not counts[-1][g]), f'_LOD{level}')} would be empty")
+        sizes += [(mesh(g, f"_LOD{level}"), glb.mesh(*(a[G == g] for a in (P, N, U, M)))) for g in each]
+        made.append({"level": level, "mesh": mesh(each[0], f"_LOD{level}"), "limit": int(want[level]["limit"]), "triangles": len(P), "moved": round(moved, 4)})
     for x in made:
         x["met"], bad = x["limit"] is None or x["triangles"] <= x["limit"], wrong[x["level"]]
         if not x["met"]:
@@ -822,8 +922,10 @@ def make(o) -> dict:
                                   f"LOD{x['level']} has {len(bad)} closed shape{'s' * (len(bad) > 1)} inside out, the largest at {a:.2f}, {c:.2f}, {-b:.2f}: Unity shows its inner side"])
     f = out / f"{o.name}_sizes.glb"
     glb.save(f, root, sizes)
-    pictures(out, f, d, made, shown)
-    return {"lods": made, "seconds": round(time.time() - began, 1)}
+    pictures(out, f, d, made, shown, [{mesh(g, f"_LOD{x['level']}") for g in each} for x in made])
+    groups_ = [{"id": m["id"], "meshes": [{"level": x["level"], "mesh": mesh(k, f"_LOD{x['level']}"), "triangles": n[k]} for x, n in zip(made, counts)]}
+               for k, m in enumerate(moving, 1)]
+    return {"lods": made, **({"moving": groups_} if moving else {}), "seconds": round(time.time() - began, 1)}
 
 
 def main() -> None:
@@ -831,7 +933,8 @@ def main() -> None:
     a.add_argument("out")
     a.add_argument("--name", required=True)
     a.add_argument("--materials", required=True, help="the library: a picture that is not in it fits one surface only")
-    a.add_argument("--lods", required=True, help="a JSON file: the limits of the order")
+    a.add_argument("--lods", help="a JSON file: the limits of the order")
+    a.add_argument("--moving", help="a JSON file: the groups of parts that move, as in the order")
     o = a.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
     print("RESULT", json.dumps(make(o), ensure_ascii=False), flush=True)
 

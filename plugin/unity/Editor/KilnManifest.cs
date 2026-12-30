@@ -30,6 +30,20 @@ namespace BlenderKiln
         public readonly Dictionary<KilnTextureSlot, string> Textures = new Dictionary<KilnTextureSlot, string>();
     }
 
+    /// <summary>One level of detail: its still mesh, and the triangles of everything it draws, still and moving.</summary>
+    sealed class KilnLevel
+    {
+        public string Mesh;
+        public int Triangles;
+    }
+
+    /// <summary>One group of parts that moves as one, with its mesh at every level.</summary>
+    sealed class KilnMovingGroup
+    {
+        public string Id;
+        public readonly List<KilnLevel> Meshes = new List<KilnLevel>();
+    }
+
     /// <summary>
     /// A checked name_game.json (schema 1). Load collects every problem at once, so one failed import
     /// is enough to see all that is wrong with an export.
@@ -58,6 +72,12 @@ namespace BlenderKiln
         public bool Animated;
         public bool VertexColors;
         public readonly List<KilnMaterial> Materials = new List<KilnMaterial>();
+
+        /// <summary>What moves by itself. Empty for a model that stands still, and then Levels is not read either.</summary>
+        public readonly List<KilnMovingGroup> Moving = new List<KilnMovingGroup>();
+
+        /// <summary>The levels of a model with moving groups. Empty when it has no levels.</summary>
+        public readonly List<KilnLevel> Levels = new List<KilnLevel>();
 
         KilnReport report;
 
@@ -178,6 +198,75 @@ namespace BlenderKiln
             foreach (var twice in Materials.GroupBy(m => m.Name, StringComparer.Ordinal).Where(g => g.Count() > 1))
                 report.Error($"material \"{twice.Key}\" is listed {twice.Count()} times");
             CheckTextureRoles();
+            if (root.ContainsKey("moving")) ReadMoving(root);
+        }
+
+        /// <summary>
+        /// "moving" says which meshes are groups of their own, "lods" which levels there are. A model without
+        /// moving groups needs neither: Unity finds its levels by the names in the FBX.
+        /// </summary>
+        void ReadMoving(Dictionary<string, object> root)
+        {
+            if (!(root["moving"] is List<object> groups))
+            {
+                report.Error("moving must be a list");
+                return;
+            }
+
+            if (groups.Count == 0) return;
+            if (root.TryGetValue("lods", out var lods))
+            {
+                if (lods is List<object> levels) ReadLevels(levels, "lods", Levels);
+                else report.Error("lods must be a list");
+            }
+
+            for (var i = 0; i < groups.Count; i++)
+            {
+                var where = $"moving[{i}]";
+                if (!(groups[i] is Dictionary<string, object> entry))
+                {
+                    report.Error($"{where} must be an object");
+                    continue;
+                }
+
+                var group = new KilnMovingGroup { Id = Text(entry, "id", $"{where}.id") };
+                if (group.Id != null) where = $"moving \"{group.Id}\"";
+                if (Get(entry, "meshes", $"{where} meshes") is List<object> meshes) ReadLevels(meshes, $"{where} meshes", group.Meshes);
+                else if (entry.ContainsKey("meshes")) report.Error($"{where} meshes must be a list");
+                // A group that is missing at one level would vanish there.
+                if (group.Meshes.Count > 0 && group.Meshes.Count != Math.Max(1, Levels.Count))
+                    report.Error($"{where} has {group.Meshes.Count} meshes, the model has {Math.Max(1, Levels.Count)} levels");
+                Moving.Add(group);
+            }
+
+            foreach (var twice in Moving.GroupBy(g => g.Id, StringComparer.Ordinal).Where(g => g.Key != null && g.Count() > 1))
+                report.Error($"moving \"{twice.Key}\" is listed {twice.Count()} times");
+            foreach (var twice in Moving.SelectMany(g => g.Meshes).GroupBy(m => m.Mesh, StringComparer.Ordinal).Where(g => g.Key != null && g.Count() > 1))
+                report.Error($"mesh \"{twice.Key}\" belongs to {twice.Count()} moving groups or levels");
+        }
+
+        /// <summary>A list with one mesh a level: level 0 first, none left out.</summary>
+        void ReadLevels(List<object> entries, string where, List<KilnLevel> into)
+        {
+            for (var i = 0; i < entries.Count; i++)
+            {
+                if (!(entries[i] is Dictionary<string, object> entry))
+                {
+                    report.Error($"{where}[{i}] must be an object");
+                    continue;
+                }
+
+                var level = Number(entry, "level", $"{where}[{i}].level");
+                if (level != null && level != i) report.Error($"{where}[{i}].level must be {i}, not {level}");
+                var triangles = Number(entry, "triangles", $"{where}[{i}].triangles");
+                if (triangles != null && (triangles < 1 || triangles > int.MaxValue || triangles != Math.Floor(triangles.Value)))
+                {
+                    report.Error($"{where}[{i}].triangles must be a whole number above 0, not {triangles}");
+                    triangles = null;
+                }
+
+                into.Add(new KilnLevel { Mesh = Text(entry, "mesh", $"{where}[{i}].mesh"), Triangles = (int)(triangles ?? 0) });
+            }
         }
 
         void ReadMaterial(Dictionary<string, object> entry, string where)

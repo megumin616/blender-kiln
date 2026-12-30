@@ -170,6 +170,41 @@ namespace BlenderKiln.Tests
             Assert.That(Load(out var report), Is.Not.Null, report.ToString());
         }
 
+        [Test]
+        public void ReadsMovingGroupsAndLevels()
+        {
+            export.Moving(false);
+            var manifest = Load(out var report);
+            Assert.That(manifest, Is.Not.Null, report.ToString());
+            Assert.That(manifest.Levels.Select(l => l.Triangles), Is.EqualTo(new[] { 48, 48, 48 }));
+            Assert.That(manifest.Moving.Select(g => g.Id), Is.EqualTo(new[] { "m1", "m2" }));
+            Assert.That(manifest.Moving[1].Meshes[2].Mesh, Is.EqualTo("SM_AxisMarker__m2_LOD2"));
+        }
+
+        [Test]
+        public void AModelThatStandsStillHasNoMovingGroups()
+        {
+            export.Change("\"animated\"", "\"lods\": [{ \"level\": 0, \"mesh\": \"any\", \"triangles\": 48 }], \"animated\"");
+            var manifest = Load(out var report);
+            Assert.That(manifest, Is.Not.Null, report.ToString());
+            Assert.That(manifest.Moving, Is.Empty);
+            Assert.That(manifest.Levels, Is.Empty);
+        }
+
+        [TestCase("\"id\": \"m2\"", "\"id\": \"m1\"", "moving \"m1\" is listed 2 times")]
+        [TestCase("SM_AxisMarker__m2_LOD0", "SM_AxisMarker__m1_LOD0", "belongs to 2 moving groups")]
+        [TestCase("\"level\": 2, \"mesh\": \"SM_AxisMarker__m1_LOD2\"", "\"level\": 3, \"mesh\": \"SM_AxisMarker__m1_LOD2\"", "level must be 2, not 3")]
+        [TestCase(",\n      { \"level\": 2, \"mesh\": \"SM_AxisMarker__m1_LOD2\", \"triangles\": 12 }", "", "has 2 meshes, the model has 3 levels")]
+        [TestCase("\"mesh\": \"SM_AxisMarker__m1_LOD1\", \"triangles\": 12", "\"mesh\": \"SM_AxisMarker__m1_LOD1\"", "triangles is missing")]
+        [TestCase("\"mesh\": \"SM_AxisMarker__m1_LOD1\"", "\"mesh\": 5", "mesh must be a text")]
+        public void RejectsAWrongMovingList(string from, string to, string message)
+        {
+            export.Moving(false);
+            File.WriteAllText(export.ManifestPath, File.ReadAllText(export.ManifestPath).Replace("\r\n", "\n"));
+            export.Change(from, to);
+            Fails(message);
+        }
+
         [TestCase("wooden-chair", "WoodenChair")]
         [TestCase("M_Metal_Rusted", "Metal_Rusted")]
         [TestCase("Wood.001", "Wood001")]

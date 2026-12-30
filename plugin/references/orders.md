@@ -12,6 +12,7 @@
 - § 5 The shared materials
 - § 6 `/kiln order <id>`: acting on a note
 - § 7 Three sizes: LOD0, LOD1, LOD2
+- § 8 Parts that move: a mesh of their own
 
 ## 1. The commands
 
@@ -91,6 +92,7 @@ on it stays as Map Studio wrote it, and the run stops.
 - `target`: a number of triangles, only reported. The tolerance decides.
 - `keepWaves`: corrugated sheets stay geometry (§ 4).
 - `lods`: the sizes the game wants and the limit of each (§ 7). Without it: one mesh, as before.
+- `moving`: the groups of parts that move (§ 8). Without it: one mesh, as before.
 - `views`: cameras in the GLB's axes, `fov` in degrees across the picture's height. Kiln adds its own:
   the whole model, from behind, and its three parts with the most triangles.
 - `result.pictures[]`: `at`, `target` in Blender's axes, `fov` in radians across the width, and
@@ -102,7 +104,8 @@ on it stays as Map Studio wrote it, and the run stops.
 `tools/master.py`; its docstring has the method. Per loose piece: triangles nobody can see go,
 the rest is reduced as far as the tolerance allows, **measured** both ways between the old and the
 new surface. Pivot, axes, outer size (within the tolerance), `extras.part` and `extras.level` stay.
-Waves up to 40 cm long become a normal map on a flat sheet. Glass hides nothing.
+Waves up to 40 cm long become a normal map on a flat sheet. Glass hides nothing, and neither does a part
+that moves on its own (§ 8).
 
 It cannot know what is meant: a round post becomes angular by up to 4 mm. That is what the pictures
 are for. Order it in `high`, or change the blend.
@@ -202,3 +205,47 @@ from the draft, whose triangles run the wrong way round there.
 
 The pictures of all sizes, and the `after` pictures of the master, show no back faces, whatever the
 materials say, because Unity draws none. The `before` pictures show the draft as Map Studio does.
+
+## 8. Parts that move: a mesh of their own
+
+A dish that turns, a boom that lifts: the order names the parts that move together, for any model.
+
+```json
+"moving": [ { "id": "m1", "parts": ["blades", "hub"] }, { "id": "m2", "parts": ["beacon"] } ]
+```
+
+- `id`: `a-z`, `0-9` and `_`, at most 40. It only makes names; nothing reads a meaning in it.
+- `parts`: names of the draft's parts (`extras.part`, or the node's name). At least one, each in one group.
+- A part the draft does not have, a part in two groups, an id twice or a group without parts: the run
+  fails before Blender starts and says which.
+
+What moves, how far and around what is not in the order, and Kiln does not ask. All points stay in the
+model's axes: no origin moves, no animation is written.
+
+**What comes of it**, in the FBX:
+
+| Mesh | Holds |
+|---|---|
+| `SM_<Name>_LOD<n>` | what stands still; not there when all of the model moves |
+| `SM_<Name>__<id>_LOD<n>` | one group, two underscores before its id |
+| `SM_<Name>__<id>` | the same in an order without `lods`; the parts that stand still keep a mesh each there |
+
+- **Every group is at every size**, whatever the `level` of its parts and however small it is. When no
+  `main` part stands still, what does stand still has its next best level in LOD2.
+- **No mesh holds a triangle of another group.** Nothing is joined, hulled or boxed across groups.
+- **A group hides nothing of another**, nor of what stands still: behind a dish the mast is closed, and the
+  dish has its back. Inside one group hidden triangles go as before. So such a model has a few more
+  triangles than the same one with nothing that moves.
+- A `limit` holds for all meshes of the size together, and so do the counts in `lods`.
+- **No mesh has more triangles than its own one at the size before.** Where a group would, it keeps the triangles
+  it had there, so LOD1 of a small group can be the same as LOD0.
+- The pictures show the whole model. The web GLB and the blend stay by parts, without groups.
+- `game/<id>_game.json` has `moving`: the meshes, triangles and bounds of each group
+  (`export-targets.md`). `master.json` has the groups the master was made for.
+
+**After a round by hand** the blend is taken as it is. When a part moves that did not move on its own as
+the blend was made, what it covers was cut away then: `result.holes`, the note of `made`, the log and the
+last line name those parts. Look behind them, or start again from the draft. The run fails when a part that
+moves is gone from the blend: keep each object's `part` property.
+
+A Blender before 5.0 cuts names at 63 bytes: with a long `<Name>` and `id` the run fails there and says so.

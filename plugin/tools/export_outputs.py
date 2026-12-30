@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A model's game and AR outputs, without Claude: kiln's settings, Blender headless, checked.
 
-    python3 tools/export_outputs.py <model folder> game ar [--no-embed] [--blender PATH]
+    python3 tools/export_outputs.py <model folder> game ar [--no-embed] [--moving FILE] [--blender PATH]
 
 From the model's `_original.glb` (the uncompressed export of its source):
 - game: game/<name>_game.fbx (tools/glb_to_fbx.py), read back: on each axis its minimum and
@@ -11,7 +11,9 @@ From the model's `_original.glb` (the uncompressed export of its source):
         FBX has no slot for included (roughness, metallic, occlusion);
         and game/<name>_game.json, what Unity needs to make the materials and to check the
         import (references/export-targets.md § The manifest). --no-embed leaves the textures
-        out of the FBX: they are in game/Textures/;
+        out of the FBX: they are in game/Textures/. --moving: the groups of parts that move, as in an
+        order (references/orders.md): their meshes are then listed on their own, and one that is not
+        in the FBX fails;
 - ar:   ar/<name>_ar.glb — the _original as it is (uncompressed, PNG: Scene Viewer's; its
         finishes and animations kept) — and ar/<name>_ar.usdz (tools/glb_to_usdz.py: vertex
         colours baked, WebP to PNG, Y up, the animation), passed by usdchecker --arkit.
@@ -53,7 +55,7 @@ def blender_run(blender: str, script: str, *args: str) -> list[str]:
     r = subprocess.run([blender, "-b", "--factory-startup", "--python", str(HERE / script), "--", *args],
                        capture_output=True, encoding="utf-8", errors="replace", timeout=900)   # Blender's, also on Windows
     lines = [l for l in r.stdout.splitlines() if l.split(" ", 1)[0] in (
-        "DIMS", "BOUNDS", "STRAY", "TRIS", "LODS", "MATERIALS", "FBX", "USDZ", "FAILED", "ARKIT", "ANIM", "TEX", "MAPS")]
+        "DIMS", "BOUNDS", "STRAY", "TRIS", "LODS", "MESHES", "MATERIALS", "FBX", "USDZ", "FAILED", "ARKIT", "ANIM", "TEX", "MAPS")]
     if r.returncode != 0 or any(l.startswith("FAILED") for l in lines):
         raise RuntimeError(next((l for l in lines if l.startswith("FAILED")), f"{script}: Blender exited {r.returncode}"))
     return lines
@@ -133,9 +135,32 @@ def unity_bounds(b: list[float]) -> dict:
     return {"min": r(-x1, z0, -y1), "max": r(-x0, z1, -y0)}
 
 
-def manifest(name: str, fbx: str, g: dict, bounds: list[float], tris: int, mats: list[dict], maps: dict, lods: list[dict] = ()) -> dict:
+def sorted_out(lods: list[dict], meshes: list[dict], moving: list[dict]) -> tuple[list[dict], list[dict]]:
+    """The manifest's `lods` and `moving`. lods: one entry a level, the mesh that stands still (that of the first
+    group when nothing does) with the triangles of all of the level. moving: each group's own meshes, SM_<Name>__<id>
+    or SM_<Name>__<id>_LOD<n>, and its bounds at level 0."""
+    level = {x["mesh"]: x["level"] for x in lods}
+    levels, theirs, out = sorted(set(level.values())), set(), []
+    for m in moving:
+        at = re.compile(rf"SM_[^_]+__{re.escape(m['id'])}(_LOD\d+)?")
+        mine = sorted((x for x in meshes if at.fullmatch(x["mesh"])), key=lambda x: level.get(x["mesh"], 0))
+        if [level.get(x["mesh"], 0) for x in mine] != (levels or [0]):
+            raise RuntimeError(f"the FBX does not hold the group {m['id']} once at each level: {', '.join(x['mesh'] for x in mine) or 'none of it'}")
+        theirs |= {x["mesh"] for x in mine}
+        out.append({"id": m["id"], "parts": m["parts"], "bounds": unity_bounds(mine[0]["bounds"]),
+                    "meshes": [{"level": level.get(x["mesh"], 0), "mesh": x["mesh"], "triangles": x["triangles"]} for x in mine]})
+    if moving:
+        per = {n: [x for x in lods if x["level"] == n] for n in levels}
+        lods = [{"level": n, "mesh": next((x["mesh"] for x in per[n] if x["mesh"] not in theirs), out[0]["meshes"][k]["mesh"]),
+                 "triangles": sum(x["triangles"] for x in per[n])} for k, n in enumerate(levels)]
+    return lods, out
+
+
+def manifest(name: str, fbx: str, g: dict, bounds: list[float], tris: int, mats: list[dict], maps: dict, lods: list[dict] = (),
+             moving: list[dict] = ()) -> dict:
     """game/<name>_game.json: `mats` are the FBX's materials ({"index" in the GLB, "name"}),
-    `maps` their Unity texture files by that index, `lods` its meshes <name>_LOD<n>, if it has some."""
+    `maps` their Unity texture files by that index, `lods` its meshes <name>_LOD<n>, if it has some, and
+    `moving` those of the groups that move (both as `sorted_out` gives them)."""
     out = []
     for m in sorted((m for m in mats if m["index"] is not None), key=lambda m: (m["index"], m["name"])):
         src = g["materials"][m["index"]]
@@ -158,6 +183,7 @@ def manifest(name: str, fbx: str, g: dict, bounds: list[float], tris: int, mats:
             "animated": bool(g.get("animations") or g.get("skins")),
             "vertexColors": any("COLOR_0" in p["attributes"] for m in g.get("meshes", []) for p in m["primitives"]),
             **({"lods": lods} if lods else {}),
+            **({"moving": moving} if moving else {}),
             "materials": out}
 
 
@@ -177,12 +203,12 @@ def not_carried(g: dict, mats: list[dict]) -> list[str]:
     return out
 
 
-def game(blender: str, d: Path, name: str, src: Path, tmp: Path, embed: bool = True) -> dict:
+def game(blender: str, d: Path, name: str, src: Path, tmp: Path, embed: bool = True, moving: list[dict] = ()) -> dict:
     out = tmp / f"{name}_game.fbx"
     lines = blender_run(blender, "glb_to_fbx.py", str(src), str(out), *([] if embed else ["--no-embed"]))
     if not any(l.startswith("FBX ") for l in lines):   # Blender exits 0 on a script that raises
         raise RuntimeError("glb_to_fbx.py stopped before the FBX was read back")
-    said = {k: json.loads(v) if k in ("MATERIALS", "LODS") else [float(x) for x in v.split()]
+    said = {k: json.loads(v) if k in ("MATERIALS", "MESHES", "LODS") else [float(x) for x in v.split()]
             for k, v in ((l.replace("BOUNDS ", "BOUNDS-").split(" ", 1)) for l in lines if not l.startswith(("DIMS", "FBX")))}
     g, f = said["BOUNDS-glb"], said["BOUNDS-fbx"]
     wrong = misplaced(g, f, said["STRAY"][0])
@@ -198,8 +224,9 @@ def game(blender: str, d: Path, name: str, src: Path, tmp: Path, embed: bool = T
         raise RuntimeError("game_textures.py stopped before its last line")
     maps = json.loads(said_maps[5:])
     doc = glb_json(src)
+    lods, groups = sorted_out(said.get("LODS", []), said.get("MESHES", []), moving)
     about = tmp / f"{name}_game.json"
-    about.write_text(json.dumps(manifest(name, out.name, doc, g, int(said["TRIS"][0]), said["MATERIALS"], maps, said.get("LODS", [])),
+    about.write_text(json.dumps(manifest(name, out.name, doc, g, int(said["TRIS"][0]), said["MATERIALS"], maps, lods, groups),
                                 indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     (d / "game").mkdir(exist_ok=True)
     final = d / "game" / out.name
@@ -242,6 +269,7 @@ def main() -> int:
     ap.add_argument("folder")
     ap.add_argument("kinds", nargs="+", choices=["game", "ar"])
     ap.add_argument("--no-embed", action="store_true", help="game: leave the textures out of the FBX (they are in game/Textures/)")
+    ap.add_argument("--moving", help="game: a JSON file, the groups of parts that move: each has meshes of its own")
     ap.add_argument("--blender")
     a = ap.parse_args()
     d = Path(a.folder).resolve()
@@ -254,9 +282,10 @@ def main() -> int:
             raise RuntimeError(f"no {src.name}: export the model's source first")
         if not blender:
             raise RuntimeError("Blender not found (install it, or set $BLENDER)")
+        moving = json.loads(Path(a.moving).read_text(encoding="utf-8")) if a.moving else []
         with tempfile.TemporaryDirectory(dir=d, prefix=".export-") as t:
             for k in a.kinds:
-                out["outputs"][k] = (game(blender, d, name, src, Path(t), not a.no_embed) if k == "game"
+                out["outputs"][k] = (game(blender, d, name, src, Path(t), not a.no_embed, moving) if k == "game"
                                      else ar(blender, d, name, src, Path(t)))
         log = d / f"{name}_log.md"
         lines = [f"\n## Outputs (Studio, {time.strftime('%Y-%m-%d')})"]

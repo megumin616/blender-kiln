@@ -626,6 +626,64 @@ namespace BlenderKiln.Tests
         }
 
         [Test]
+        public void MovingGroupsShareOneLodGroupWithTheStillMesh()
+        {
+            export.Moving();
+            var report = Import();
+            Assert.That(report.Warnings, Is.Empty);
+            Assert.That(report.MeasuredTriangles, Is.EqualTo(144));
+            var groups = Load<GameObject>(Prefab).GetComponentsInChildren<LODGroup>(true);
+            Assert.That(groups.Length, Is.EqualTo(1));
+            var levels = groups[0].GetLODs();
+            Assert.That(levels.Length, Is.EqualTo(3));
+            for (var i = 0; i < 3; i++)
+                Assert.That(levels[i].renderers.Select(r => r.name),
+                    Is.EquivalentTo(new[] { $"SM_AxisMarker_LOD{i}", $"SM_AxisMarker__m1_LOD{i}", $"SM_AxisMarker__m2_LOD{i}" }));
+        }
+
+        [Test]
+        public void AModelWhereEverythingMovesHasNoStillMesh()
+        {
+            export.Moving();
+            // The body goes into the first group, and that one stands for the level.
+            export.WriteFbx(p => p, objects: KilnExport.MovingObjects.Where(o => o.Name.Contains("__"))
+                .Select(o => (o.Name, o.Name.Contains("m1") ? new[] { 0, 1 } : o.Parts)).ToArray());
+            var text = File.ReadAllText(export.ManifestPath).Replace("\"SM_AxisMarker_LOD", "\"SM_AxisMarker__m1_LOD").Replace("\"triangles\": 12 ", "\"triangles\": 24 ");
+            export.WriteManifest(text);
+            Import();
+            Assert.That(Load<GameObject>(Prefab).GetComponentsInChildren<LODGroup>(true).Single().GetLODs().Select(l => l.renderers.Length),
+                Is.EqualTo(new[] { 2, 2, 2 }));
+        }
+
+        [Test]
+        public void MovingGroupsWithoutLevelsAreMeshesOfTheirOwn()
+        {
+            export.WriteFbx(p => p, objects: new[] { ("SM_AxisMarker", new[] { 0, 2, 3 }), ("SM_AxisMarker__m1", new[] { 1 }) });
+            export.Change("\"animated\"", "\"moving\": [{ \"id\": \"m1\", \"meshes\": [{ \"level\": 0, \"mesh\": \"SM_AxisMarker__m1\", \"triangles\": 12 }] }], \"animated\"");
+            Import();
+            Assert.That(Load<GameObject>(Prefab).GetComponentsInChildren<LODGroup>(true), Is.Empty);
+            Assert.That(Load<GameObject>(Prefab).GetComponentsInChildren<Renderer>(true).Length, Is.EqualTo(2));
+        }
+
+        [TestCase("SM_AxisMarker__m1_LOD1", "Fan_LOD1", "0 objects named SM_AxisMarker__m1_LOD1")]
+        [TestCase("SM_AxisMarker__m2_LOD2", "SM_AxisMarker__m2_low", "is in no level")]
+        [TestCase("SM_AxisMarker_LOD2", "Body_LOD2", "level 2 does not have the mesh SM_AxisMarker_LOD2")]
+        public void AMovingMeshWithAnotherNameFails(string name, string wrong, string message)
+        {
+            export.Moving();
+            export.WriteFbx(p => p, objects: KilnExport.MovingObjects.Select(o => (o.Name == name ? wrong : o.Name, o.Parts)).ToArray());
+            ImportFails(message);
+        }
+
+        [TestCase("\"SM_AxisMarker__m1_LOD1\", \"triangles\": 12", "\"SM_AxisMarker__m1_LOD1\", \"triangles\": 13", "mesh SM_AxisMarker__m1_LOD1 has 12 triangles")]
+        [TestCase("\"SM_AxisMarker_LOD1\", \"triangles\": 48", "\"SM_AxisMarker_LOD1\", \"triangles\": 12", "level 1 has 48 triangles")]
+        public void AWrongCountOfOneMeshFails(string from, string to, string message)
+        {
+            export.Moving().Change(from, to);
+            ImportFails(message);
+        }
+
+        [Test]
         public void BatchReturnsZeroOnlyWhenEverythingWorked()
         {
             Assert.That(KilnBatch.Run(new[] { "-kilnManifest", export.ManifestPath, "-kilnFolder", Folder }), Is.EqualTo(0));
